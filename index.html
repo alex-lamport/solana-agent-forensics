@@ -1501,22 +1501,24 @@ function computeAgentProfile(parsedTxs, allSignatures = []) {
    Reputation Score Calculator
    ═══════════════════════════════════════════ */
 
-function computeReputation(profile) {
-    const { totalTxCount, successCount, failCount, gapCV, protocolsUsed, isCronPattern } = profile;
+function computeReputation(profile, declarationAccuracy = null) {
+    const { totalTxCount, successCount, gapCV, protocolsUsed, isCronPattern } = profile;
 
     const reliability = totalTxCount > 0 ? Math.round((successCount / totalTxCount) * 100) : 0;
     const consistency = gapCV === Infinity ? 50 : Math.round(Math.max(0, Math.min(100, 100 - gapCV * 50)));
-    const transparency = Math.min(95, 55 + protocolsUsed.length * 4);
     const communityTrust = Math.min(100, Math.round(25 + totalTxCount * 0.6 + (isCronPattern ? 10 : 0)));
 
+    // Declaration Accuracy e' 35% del totale se disponibile
+    const declAcc = declarationAccuracy != null ? declarationAccuracy : 50;
+
     const overall = Math.round(
-        reliability * 0.35 +
-        consistency * 0.25 +
-        transparency * 0.20 +
-        communityTrust * 0.20
+        declAcc * 0.35 +
+        reliability * 0.30 +
+        consistency * 0.20 +
+        communityTrust * 0.15
     );
 
-    return { overall, reliability, consistency, transparency, communityTrust };
+    return { overall, declarationAccuracy: declAcc, reliability, consistency, communityTrust };
 }
 
 /* ═══════════════════════════════════════════
@@ -1585,81 +1587,175 @@ async function registryRestQuery(field, value) {
     return null;
 }
 
-/** Map declared capabilities to known program labels for comparison */
-const CAPABILITY_TO_PROGRAMS = {
-    'swap':        ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Orca Legacy', 'Phoenix DEX', 'Serum v3'],
-    'trade':       ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Phoenix DEX', 'Serum v3'],
-    'dex':         ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Phoenix DEX', 'Serum v3'],
-    'lend':        ['Kamino Lend', 'Marginfi', 'Solend'],
-    'borrow':      ['Kamino Lend', 'Marginfi', 'Solend'],
-    'lending':     ['Kamino Lend', 'Marginfi', 'Solend'],
-    'stake':       ['Stake Program'],
-    'staking':     ['Stake Program'],
-    'transfer':    ['System Program', 'Token Program', 'Token-2022'],
-    'token':       ['Token Program', 'Token-2022', 'Assoc. Token Program'],
-    'nft':         ['Metaplex Metadata'],
-    'memo':        ['Memo Program'],
-    'governance':  ['Vote Program'],
-    'vote':        ['Vote Program'],
+/* ═══════════════════════════════════════════
+   Taxonomy → Protocol Mapping (ERC-8004)
+   ═══════════════════════════════════════════ */
+
+const TAXONOMY_TO_PROTOCOLS = {
+    // Skills/domains taxonomy → on-chain programs
+    'trading/perpetuals':     ['Drift v2', 'Drift v1', 'Phoenix DEX'],
+    'trading/spot':           ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Raydium CLMM', 'Orca Whirlpools', 'Orca Legacy'],
+    'trading/memecoins':      ['Pump.fun', 'Pump.fun AMM', 'Pump Fees'],
+    'trading':                ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Phoenix DEX'],
+    'lending':                ['Kamino Lend', 'Kamino v2', 'Marginfi', 'Marginfi v2', 'Solend'],
+    'yield':                  ['Meteora DLMM', 'Meteora Pools', 'Kamino Lend'],
+    'payments':               ['System Program', 'Token Program'],
+    'staking':                ['Stake Program', 'Marinade Finance', 'Jito Staking', 'Sanctum'],
+    'nft':                    ['Metaplex Metadata', 'Bubblegum (cNFT)', 'Tensor Swap', 'Magic Eden v2'],
+    'governance':             ['Governance', 'Vote Program'],
+    // Broader domain matches
+    'finance':                ['Jupiter v6', 'Raydium AMM', 'Orca Whirlpools', 'Kamino Lend', 'Marginfi'],
+    'defi':                   ['Jupiter v6', 'Raydium AMM', 'Orca Whirlpools', 'Kamino Lend', 'Marginfi', 'Meteora DLMM'],
+    'market_data':            ['Jupiter v6', 'Raydium AMM', 'Orca Whirlpools'],
+    'optimization':           [],
+    'strategic_planning':     [],
+    'data_analysis':          [],
 };
 
-function buildComparison(registryAgent, profile) {
-    const declaredCaps = [];
-    const rf = registryAgent.registrationFile || {};
-
-    // Parse capabilities from oasfSkills, oasfDomains, and capabilities
-    const rawCaps = [
-        ...(rf.oasfSkills || []),
-        ...(rf.oasfDomains || []),
-        ...(registryAgent.capabilities || []),
-    ];
-    for (const cap of rawCaps) {
-        const val = (typeof cap === 'string' ? cap : (cap?.name || '')).toLowerCase().trim();
-        if (val && !declaredCaps.includes(val)) declaredCaps.push(val);
+/** Cerca match per una skill/domain — prova path completo, poi ogni segmento */
+function findProtocolsForTaxonomy(taxonomy) {
+    const key = taxonomy.toLowerCase().trim();
+    if (TAXONOMY_TO_PROTOCOLS[key]) return TAXONOMY_TO_PROTOCOLS[key];
+    // Prova ogni segmento del path (es. "finance_and_business/defi" → "defi")
+    const parts = key.replace(/_/g, ' ').split('/');
+    for (const part of parts.reverse()) {
+        const clean = part.trim();
+        if (TAXONOMY_TO_PROTOCOLS[clean]) return TAXONOMY_TO_PROTOCOLS[clean];
     }
+    return [];
+}
 
-    // Also try to extract from description
-    const desc = (rf.description || registryAgent.description || '').toLowerCase();
-    for (const keyword of Object.keys(CAPABILITY_TO_PROGRAMS)) {
-        if (desc.includes(keyword) && !declaredCaps.includes(keyword)) {
-            declaredCaps.push(keyword);
+/** Fetch registration file JSON dall'agent_uri (IPFS o HTTPS) */
+async function fetchRegistrationFile(agentUri) {
+    if (!agentUri) return null;
+    let url = agentUri;
+    if (url.startsWith('ipfs://')) {
+        const cid = url.replace('ipfs://', '');
+        url = `https://gateway.pinata.cloud/ipfs/${cid}`;
+    }
+    try {
+        // Prova diretto, poi con proxy CORS
+        for (const fetchUrl of [url, CORS_PROXY + encodeURIComponent(url)]) {
+            try {
+                const res = await fetch(fetchUrl, { method: 'GET' });
+                if (!res.ok) continue;
+                const json = await res.json();
+                if (json && json.name) return json;
+            } catch (_) {}
         }
+    } catch (e) {
+        console.warn('Registration file fetch failed:', e.message);
     }
+    return null;
+}
 
-    const realPrograms = new Set(
-        profile.protocolsUsed
-            .filter(p => p.name !== 'Compute Budget')
-            .map(p => p.name)
-    );
+/* ═══════════════════════════════════════════
+   Declaration Accuracy Scoring (35% del totale)
+   ═══════════════════════════════════════════
 
-    // Map declared capabilities to expected programs
-    const declaredItems = [];
-    const matchedRealPrograms = new Set();
+   REGOLA: la description testuale NON entra nel calcolo.
+   Solo campi formali: skills[], domains[], services[], x402Support.
 
-    for (const cap of declaredCaps) {
-        const expectedPrograms = CAPABILITY_TO_PROGRAMS[cap] || [];
-        const foundMatches = expectedPrograms.filter(p => realPrograms.has(p));
+   CASO 1 — Passaporto vuoto → 0% "EMPTY PASSPORT"
+   CASO 2 — Skills/domains match on-chain → 100% "VERIFIED"
+   CASO 3 — Skills/domains NON match top 3 on-chain → 10% "MISMATCH"
+   CASO 4 — Ha MCP/A2A ma no skills → 40% "PARTIAL"
+   ═══════════════════════════════════════════ */
 
-        if (foundMatches.length > 0) {
-            declaredItems.push({ name: cap, status: 'match', detail: foundMatches.join(', ') });
-            foundMatches.forEach(p => matchedRealPrograms.add(p));
-        } else if (expectedPrograms.length > 0) {
-            declaredItems.push({ name: cap, status: 'not_found', detail: `Expected: ${expectedPrograms.slice(0, 3).join(', ')}` });
+function buildComparison(registryAgent, profile, regFile) {
+    const rf = regFile || {};
+    const skills = rf.skills || [];
+    const domains = rf.domains || [];
+    const services = rf.services || [];
+    const hasMcp = services.some(s => s.name?.toLowerCase() === 'mcp');
+    const hasA2a = services.some(s => s.name?.toLowerCase() === 'a2a');
+    const hasX402 = rf.x402Support === true;
+    const description = rf.description || registryAgent?.registrationFile?.description || '';
+
+    const hasSkills = skills.length > 0;
+    const hasDomains = domains.length > 0;
+    const hasEndpoints = hasMcp || hasA2a;
+    const hasAnyFormal = hasSkills || hasDomains || hasEndpoints || hasX402;
+
+    // Real on-chain protocols (top 3 escludendo infra)
+    const skipForMatch = new Set(['Compute Budget', 'System Program', 'Assoc. Token Program', 'SPL Noop', 'Memo Program', 'Address Lookup Table']);
+    const realProgs = profile.protocolsUsed.filter(p => !skipForMatch.has(p.name));
+    const top3Real = realProgs.slice(0, 3).map(p => p.name);
+    const allRealNames = new Set(realProgs.map(p => p.name));
+
+    // Match skills/domains against on-chain
+    const allTaxonomies = [...skills, ...domains];
+    const matchedItems = [];
+    const matchedRealSet = new Set();
+    let anyMatch = false;
+
+    for (const tax of allTaxonomies) {
+        const expectedProgs = findProtocolsForTaxonomy(tax);
+        const foundOnChain = expectedProgs.filter(p => allRealNames.has(p));
+        if (foundOnChain.length > 0) {
+            matchedItems.push({ name: tax, status: 'match', detail: foundOnChain.join(', ') });
+            foundOnChain.forEach(p => matchedRealSet.add(p));
+            anyMatch = true;
+        } else if (expectedProgs.length > 0) {
+            matchedItems.push({ name: tax, status: 'not_found', detail: `Expected: ${expectedProgs.slice(0, 3).join(', ')}` });
         } else {
-            declaredItems.push({ name: cap, status: 'match', detail: 'Custom capability' });
+            // Nessun mapping noto — non contato come mismatch
+            matchedItems.push({ name: tax, status: 'neutral', detail: 'No protocol mapping' });
         }
     }
 
-    // Find undeclared real programs
+    // Check se top 3 on-chain hanno match con skills dichiarate
+    const top3Matched = top3Real.some(p => matchedRealSet.has(p));
+
+    // Declaration Accuracy scoring
+    let accuracyScore, accuracyLabel, accuracyMsg;
+
+    if (!hasAnyFormal) {
+        // CASO 1: passaporto vuoto
+        accuracyScore = 0;
+        accuracyLabel = 'EMPTY PASSPORT';
+        accuracyMsg = 'No formal capabilities declared. Description text is not verifiable.';
+    } else if (hasSkills || hasDomains) {
+        if (anyMatch && top3Matched) {
+            // CASO 2: skills/domains dichiarati e match con top 3
+            accuracyScore = 100;
+            accuracyLabel = 'VERIFIED';
+            accuracyMsg = 'Formal skills match on-chain protocol usage.';
+        } else {
+            // CASO 3: skills/domains dichiarati ma top 3 non corrispondono
+            accuracyScore = 10;
+            accuracyLabel = 'MISMATCH';
+            accuracyMsg = 'Declared skills do not match top on-chain protocols.';
+        }
+    } else {
+        // CASO 4: ha MCP/A2A ma no skills
+        accuracyScore = 40;
+        accuracyLabel = 'PARTIAL';
+        accuracyMsg = 'Endpoints declared but no formal skill taxonomy.';
+    }
+
+    // Undeclared on-chain programs
     const undeclaredPrograms = [];
-    const skipForUndeclared = new Set(['System Program', 'Assoc. Token Program', 'Compute Budget']);
-    for (const prog of realPrograms) {
-        if (!matchedRealPrograms.has(prog) && !skipForUndeclared.has(prog)) {
+    for (const prog of allRealNames) {
+        if (!matchedRealSet.has(prog) && !skipForMatch.has(prog)) {
             undeclaredPrograms.push(prog);
         }
     }
 
-    return { declaredItems, undeclaredPrograms, declaredCaps, realPrograms: [...realPrograms] };
+    return {
+        skills,
+        domains,
+        services,
+        hasMcp, hasA2a, hasX402,
+        description,
+        matchedItems,
+        undeclaredPrograms,
+        accuracyScore,
+        accuracyLabel,
+        accuracyMsg,
+        top3Real,
+        realProgs,
+    };
 }
 
 /* ═══════════════════════════════════════════
@@ -1715,6 +1811,13 @@ async function analyze() {
         setLoadingStatus('Parsing transaction data...');
         const parsedTxs = rawTxs.map(tx => parseTx(tx, address)).filter(Boolean);
 
+        // Step 4: Fetch registration file (JSON dal agent_uri) se registrato
+        let regFile = null;
+        if (registryAgent && registryAgent.agentUri) {
+            setLoadingStatus('Fetching ERC-8004 registration file...');
+            regFile = await fetchRegistrationFile(registryAgent.agentUri);
+        }
+
         // Salva tutto per filtro date
         rawAnalysisData = {
             address,
@@ -1722,9 +1825,10 @@ async function analyze() {
             allSigs,
             parsedTxs,
             registryAgent,
+            regFile,
         };
 
-        // Step 4: Compute e render con tutti i dati
+        // Step 5: Compute e render con tutti i dati
         renderAll(rawAnalysisData);
 
         hide('loading');
@@ -1760,13 +1864,23 @@ function renderAll(raw, dateFrom = null, dateTo = null) {
     }
 
     const profile = computeAgentProfile(filteredTxs, filteredSigs);
-    const reputation = computeReputation(profile);
+
+    // Build comparison per Declaration Accuracy (se registrato)
+    let declAccuracy = null;
+    let comparison = null;
+    if (raw.registryAgent) {
+        comparison = buildComparison(raw.registryAgent, profile, raw.regFile);
+        declAccuracy = comparison.accuracyScore;
+    }
+
+    const reputation = computeReputation(profile, declAccuracy);
 
     profile.address = raw.address;
     profile.ownerProgram = raw.accountInfo?.value?.owner || '—';
     profile.lamports = raw.accountInfo?.value?.lamports || 0;
     profile.reputation = reputation;
     profile.registryAgent = raw.registryAgent;
+    profile._comparison = comparison;
     // Totale reale (non filtrato) per contesto
     profile.totalSigsUnfiltered = raw.allSigs.length;
     profile.totalParsedUnfiltered = raw.parsedTxs.length;
@@ -1918,113 +2032,121 @@ function renderComparison(p) {
     const grid = document.getElementById('comparisonGrid');
     const summaryEl = document.getElementById('comparisonSummary');
     const reg = p.registryAgent;
+    const c = p._comparison;
 
-    if (!reg) {
+    if (!reg || !c) {
         section.style.display = 'none';
         return;
     }
 
-    const comparison = buildComparison(reg, p);
     section.style.display = 'block';
 
-    // Mostra il timeframe dell'analisi
-    const fromStr = p.firstSeen ? p.firstSeen.toISOString().slice(0, 10) : '?';
-    const toStr = p.lastSeen ? p.lastSeen.toISOString().slice(0, 10) : '?';
-    const periodHtml = `<div style="font-size:0.75rem;color:var(--text-dim);margin-bottom:16px">` +
-        `On-chain analysis period: <strong>${fromStr}</strong> to <strong>${toStr}</strong> — ` +
-        `${p.totalTxCount} transactions analyzed for protocols` +
-        (p.isFiltered ? ' (date filter active)' : '') + `</div>`;
-
-    // Rimuovi nota precedente se esiste
+    // Rimuovi nota precedente
     const oldNote = grid.parentElement.querySelector('.comparison-period-note');
     if (oldNote) oldNote.remove();
-    const noteEl = document.createElement('div');
-    noteEl.className = 'comparison-period-note';
-    noteEl.innerHTML = periodHtml;
-    grid.parentElement.insertBefore(noteEl, grid);
 
-    // Left column: declared capabilities
+    // Period + Accuracy score header
+    const fromStr = p.firstSeen ? p.firstSeen.toISOString().slice(0, 10) : '?';
+    const toStr = p.lastSeen ? p.lastSeen.toISOString().slice(0, 10) : '?';
+    const accColor = c.accuracyScore >= 80 ? 'var(--green)' : c.accuracyScore >= 40 ? '#ffa500' : 'var(--red)';
+
+    const headerEl = document.createElement('div');
+    headerEl.className = 'comparison-period-note';
+    headerEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px">
+            <div style="font-size:0.75rem;color:var(--text-dim)">
+                On-chain period: <strong>${fromStr}</strong> to <strong>${toStr}</strong> — ${p.totalTxCount} txns
+                ${p.isFiltered ? '<span style="color:#ffa500"> (filtered)</span>' : ''}
+            </div>
+            <div style="font-size:0.82rem;font-weight:700">
+                Declaration Accuracy: <span style="color:${accColor}">${c.accuracyScore}% — ${c.accuracyLabel}</span>
+            </div>
+        </div>
+        ${c.description ? `<div style="font-size:0.78rem;color:#666;font-style:italic;margin-bottom:12px">Text description (not scored): "${escapeHtml(c.description)}"</div>` : ''}
+    `;
+    grid.parentElement.insertBefore(headerEl, grid);
+
+    // ── Left column: Formal Passport Fields (scored) ──
     let declaredHtml = `<div class="comparison-col">
-        <h4><span class="dot dot-declared"></span> Declared in Registry</h4>
+        <h4><span class="dot dot-declared"></span> Formal Passport (scored)</h4>`;
+
+    if (!c.skills.length && !c.domains.length && !c.hasMcp && !c.hasA2a && !c.hasX402) {
+        declaredHtml += `<div style="color:var(--red);font-size:0.82rem;padding:12px 0">No formal skills, domains, or endpoints declared.</div>`;
+    } else {
+        declaredHtml += `<ul class="cap-list">`;
+
+        // Skills
+        if (c.skills.length > 0) {
+            for (const item of c.matchedItems.filter(i => c.skills.includes(i.name))) {
+                const icon = item.status === 'match' ? '&#x2705;' : item.status === 'not_found' ? '&#x26A0;&#xFE0F;' : '&#x2796;';
+                const cls = item.status === 'match' ? 'match' : item.status === 'not_found' ? 'missing' : '';
+                const tag = item.status === 'match' ? '<span class="cap-tag tag-verified">Verified</span>'
+                    : item.status === 'not_found' ? '<span class="cap-tag tag-not-found">Not Found</span>'
+                    : '';
+                declaredHtml += `<li class="cap-item ${cls}"><span class="cap-icon">${icon}</span><span class="cap-label"><strong>skill:</strong> ${escapeHtml(item.name)}<br><span style="font-size:0.7rem;color:var(--text-dim)">${escapeHtml(item.detail)}</span></span>${tag}</li>`;
+            }
+        }
+
+        // Domains
+        if (c.domains.length > 0) {
+            for (const item of c.matchedItems.filter(i => c.domains.includes(i.name))) {
+                const icon = item.status === 'match' ? '&#x2705;' : item.status === 'not_found' ? '&#x26A0;&#xFE0F;' : '&#x2796;';
+                const cls = item.status === 'match' ? 'match' : item.status === 'not_found' ? 'missing' : '';
+                const tag = item.status === 'match' ? '<span class="cap-tag tag-verified">Verified</span>'
+                    : item.status === 'not_found' ? '<span class="cap-tag tag-not-found">Not Found</span>'
+                    : '';
+                declaredHtml += `<li class="cap-item ${cls}"><span class="cap-icon">${icon}</span><span class="cap-label"><strong>domain:</strong> ${escapeHtml(item.name)}<br><span style="font-size:0.7rem;color:var(--text-dim)">${escapeHtml(item.detail)}</span></span>${tag}</li>`;
+            }
+        }
+
+        // Endpoints
+        if (c.hasMcp) declaredHtml += `<li class="cap-item match"><span class="cap-icon">&#x2705;</span><span class="cap-label"><strong>MCP endpoint</strong></span><span class="cap-tag tag-verified">Declared</span></li>`;
+        if (c.hasA2a) declaredHtml += `<li class="cap-item match"><span class="cap-icon">&#x2705;</span><span class="cap-label"><strong>A2A endpoint</strong></span><span class="cap-tag tag-verified">Declared</span></li>`;
+        if (c.hasX402) declaredHtml += `<li class="cap-item match"><span class="cap-icon">&#x2705;</span><span class="cap-label"><strong>x402 Support</strong></span><span class="cap-tag tag-verified">Active</span></li>`;
+
+        declaredHtml += `</ul>`;
+    }
+    declaredHtml += `</div>`;
+
+    // ── Right column: On-chain protocols ──
+    let realHtml = `<div class="comparison-col">
+        <h4><span class="dot dot-real"></span> Found On-Chain (top protocols)</h4>
         <ul class="cap-list">`;
 
-    if (comparison.declaredItems.length === 0) {
-        declaredHtml += `<li class="cap-item" style="color:var(--text-dim)">No capabilities declared</li>`;
-    } else {
-        for (const item of comparison.declaredItems) {
-            const icon = item.status === 'match' ? '&#x2705;' : '&#x26A0;&#xFE0F;';
-            const cls = item.status === 'match' ? 'match' : 'missing';
-            const tag = item.status === 'match'
-                ? '<span class="cap-tag tag-verified">Verified</span>'
-                : '<span class="cap-tag tag-not-found">Not Found On-Chain</span>';
-            declaredHtml += `
-                <li class="cap-item ${cls}">
-                    <span class="cap-icon">${icon}</span>
-                    <span class="cap-label"><strong>${escapeHtml(item.name)}</strong><br><span style="font-size:0.72rem;color:var(--text-dim)">${escapeHtml(item.detail)}</span></span>
-                    ${tag}
-                </li>`;
+    const matchedRealSet = new Set();
+    for (const item of c.matchedItems) {
+        if (item.status === 'match') {
+            const progs = findProtocolsForTaxonomy(item.name);
+            progs.forEach(p => matchedRealSet.add(p));
         }
     }
-    declaredHtml += `</ul></div>`;
 
-    // Right column: real on-chain programs
-    let realHtml = `<div class="comparison-col">
-        <h4><span class="dot dot-real"></span> Found On-Chain</h4>
-        <ul class="cap-list">`;
-
-    const realProgs = p.protocolsUsed.filter(x => x.name !== 'Compute Budget');
-    if (realProgs.length === 0) {
+    for (const prog of c.realProgs.slice(0, 12)) {
+        const isDeclared = matchedRealSet.has(prog.name);
+        const isUndeclared = c.undeclaredPrograms.includes(prog.name);
+        let icon, cls, tag;
+        if (isDeclared) {
+            icon = '&#x2705;'; cls = 'match'; tag = '<span class="cap-tag tag-verified">Matched</span>';
+        } else if (isUndeclared) {
+            icon = '&#x26A0;&#xFE0F;'; cls = 'mismatch'; tag = '<span class="cap-tag tag-undeclared">Undeclared</span>';
+        } else {
+            icon = '&#x2796;'; cls = ''; tag = '';
+        }
+        realHtml += `<li class="cap-item ${cls}"><span class="cap-icon">${icon}</span><span class="cap-label">${escapeHtml(prog.name)}<br><span style="font-size:0.7rem;color:var(--text-dim)">${prog.count} calls</span></span>${tag}</li>`;
+    }
+    if (c.realProgs.length === 0) {
         realHtml += `<li class="cap-item" style="color:var(--text-dim)">No program interactions found</li>`;
-    } else {
-        const matchedSet = new Set();
-        for (const item of comparison.declaredItems) {
-            if (item.status === 'match') {
-                const progs = CAPABILITY_TO_PROGRAMS[item.name] || [];
-                progs.forEach(p => matchedSet.add(p));
-            }
-        }
-
-        for (const prog of realProgs.slice(0, 12)) {
-            const isDeclared = matchedSet.has(prog.name);
-            const isUndeclared = comparison.undeclaredPrograms.includes(prog.name);
-            let icon, cls, tag;
-            if (isDeclared) {
-                icon = '&#x2705;'; cls = 'match'; tag = '<span class="cap-tag tag-verified">Declared</span>';
-            } else if (isUndeclared) {
-                icon = '&#x26A0;&#xFE0F;'; cls = 'mismatch'; tag = '<span class="cap-tag tag-undeclared">Undeclared</span>';
-            } else {
-                icon = '&#x2796;'; cls = ''; tag = '';
-            }
-            realHtml += `
-                <li class="cap-item ${cls}">
-                    <span class="cap-icon">${icon}</span>
-                    <span class="cap-label">${escapeHtml(prog.name)}<br><span style="font-size:0.72rem;color:var(--text-dim)">${prog.count} interactions</span></span>
-                    ${tag}
-                </li>`;
-        }
     }
     realHtml += `</ul></div>`;
 
     grid.innerHTML = declaredHtml + realHtml;
 
     // Summary
-    const mismatches = comparison.declaredItems.filter(i => i.status === 'not_found').length;
-    const undeclared = comparison.undeclaredPrograms.length;
-
-    if (mismatches === 0 && undeclared === 0) {
-        summaryEl.innerHTML = `<div class="comparison-summary summary-good">
-            <span class="summary-icon">&#x2705;</span>
-            All declared capabilities verified on-chain. No undeclared program usage detected.
-        </div>`;
-    } else {
-        const parts = [];
-        if (mismatches > 0) parts.push(`${mismatches} declared capability(ies) not found on-chain`);
-        if (undeclared > 0) parts.push(`${undeclared} undeclared program(s) used on-chain`);
-        summaryEl.innerHTML = `<div class="comparison-summary summary-warn">
-            <span class="summary-icon">&#x26A0;&#xFE0F;</span>
-            ${parts.join('. ')}. Review agent transparency.
-        </div>`;
-    }
+    const summaryClass = c.accuracyScore >= 80 ? 'summary-good' : 'summary-warn';
+    summaryEl.innerHTML = `<div class="comparison-summary ${summaryClass}">
+        <span class="summary-icon">${c.accuracyScore >= 80 ? '&#x2705;' : '&#x26A0;&#xFE0F;'}</span>
+        ${escapeHtml(c.accuracyMsg)}
+    </div>`;
 }
 
 function escapeHtml(str) {
@@ -2304,17 +2426,20 @@ function renderReputation(p) {
 
     document.getElementById('scoreNumber').textContent = r.overall;
 
+    const c = p._comparison;
+    const declLabel = c ? `${c.accuracyLabel}` : 'N/A (not registered)';
+
     const factors = [
-        { name: 'Reliability', value: r.reliability, color: 'var(--green)', detail: `${p.successCount}/${p.totalTxCount} successful` },
-        { name: 'Consistency', value: r.consistency, color: 'var(--blue)', detail: p.isCronPattern ? 'Regular schedule' : 'Variable timing' },
-        { name: 'Transparency', value: r.transparency, color: 'var(--purple)', detail: `${p.protocolsUsed.length} protocols used` },
-        { name: 'Community Trust', value: r.communityTrust, color: '#f0c040', detail: `${p.totalTxCount} total transactions` },
+        { name: 'Declaration Accuracy', value: r.declarationAccuracy, color: 'var(--purple)', detail: declLabel, weight: '35%' },
+        { name: 'Reliability', value: r.reliability, color: 'var(--green)', detail: `${p.successCount}/${p.totalTxCount} successful`, weight: '30%' },
+        { name: 'Consistency', value: r.consistency, color: 'var(--blue)', detail: p.isCronPattern ? 'Regular schedule' : 'Variable timing', weight: '20%' },
+        { name: 'Community Trust', value: r.communityTrust, color: '#f0c040', detail: `${p.totalTxCount} total transactions`, weight: '15%' },
     ];
 
     document.getElementById('factorList').innerHTML = factors.map(f => `
         <div class="factor-row">
             <div class="factor-head">
-                <span>${f.name} <span style="color:var(--text-dim);font-size:0.7rem;margin-left:6px">${f.detail}</span></span>
+                <span>${f.name} <span style="color:var(--text-dim);font-size:0.65rem;margin-left:4px">(${f.weight})</span> <span style="color:var(--text-dim);font-size:0.68rem;margin-left:4px">${f.detail}</span></span>
                 <span style="color:${f.color}">${f.value}%</span>
             </div>
             <div class="factor-bar-bg">
