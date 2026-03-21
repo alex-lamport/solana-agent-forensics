@@ -635,14 +635,22 @@
 
         /* ── Sister Tool Link ── */
         .footer-sister {
-            margin-top: 10px;
-            font-size: 0.82rem;
+            margin-top: 12px;
         }
-        .footer-sister a {
-            color: var(--blue);
-            font-weight: 600;
+        .lambda-link {
+            font-size: 1rem;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: rgba(153, 69, 255, 0.75);
+            text-decoration: none;
+            text-shadow: 0 0 8px rgba(153, 69, 255, 0.3), 0 0 20px rgba(153, 69, 255, 0.15);
+            transition: text-shadow 0.3s, color 0.3s;
         }
-        .footer-sister a:hover { color: var(--purple); }
+        .lambda-link:hover {
+            color: rgba(153, 69, 255, 1);
+            text-shadow: 0 0 12px rgba(153, 69, 255, 0.5), 0 0 30px rgba(153, 69, 255, 0.25), 0 0 50px rgba(153, 69, 255, 0.1);
+            text-decoration: none;
+        }
 
         /* ── Reputation ── */
         .reputation-center { display: flex; flex-direction: column; align-items: center; gap: 32px; }
@@ -923,7 +931,7 @@
         <a href="https://quantulabs.ai" target="_blank" rel="noopener">QuantuLabs</a> &middot;
         Data sourced on-chain — accuracy not guaranteed.
         <div class="footer-sister">
-            &#x2693; <a href="https://alex-lamport.github.io/sail-forensics" target="_blank" rel="noopener">Sail Money Forensics</a> — Sister forensic tool
+            <a href="https://alex-lamport.github.io/sail-forensics" target="_blank" rel="noopener" class="lambda-link">&lambda; Forensics</a>
         </div>
     </div>
 </footer>
@@ -1880,6 +1888,7 @@ function renderAll(raw, dateFrom = null, dateTo = null) {
     profile.lamports = raw.accountInfo?.value?.lamports || 0;
     profile.reputation = reputation;
     profile.registryAgent = raw.registryAgent;
+    profile.regFile = raw.regFile;
     profile._comparison = comparison;
     // Totale reale (non filtrato) per contesto
     profile.totalSigsUnfiltered = raw.allSigs.length;
@@ -1929,8 +1938,8 @@ function resetDateFilter() {
 function renderIdentity(p) {
     const reg = p.registryAgent;
 
-    // Use registry name if available, otherwise truncated address
-    const regName = reg?.registrationFile?.name;
+    // Nome: regFile (JSON completo) > nftName (REST) > indirizzo troncato
+    const regName = p.regFile?.name || reg?.nftName || reg?.registrationFile?.name;
     document.getElementById('agentName').textContent = regName || truncateAddr(p.address);
     document.getElementById('agentVersion').textContent = p.isCronPattern ? 'Automated' : 'Interactive';
 
