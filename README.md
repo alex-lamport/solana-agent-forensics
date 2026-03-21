@@ -1,95 +1,130 @@
-# Solana Agent Forensics
+# λ Forensics — Solana Agent Forensics
 
-Public forensic analysis tool for AI agents operating on the Solana blockchain. Inspect any wallet's on-chain behavior, protocol interactions, and registry status using the [ERC-8004 Agent Registry](https://8004.qnt.sh) standard by QuantuLabs / Quantu AI.
+> On-chain truth, no spin.
 
-**Zero API keys required.** All data is fetched directly from Solana's public RPC. Optionally provide a [Helius](https://helius.dev) API key for faster, higher-throughput analysis.
+A public forensic tool to analyze AI agents registered in the Solana Agent Registry ([ERC-8004](https://8004.qnt.sh) standard by [QuantuLabs / Quantu AI](https://quantulabs.ai)). Zero API keys required.
 
-> Live tool: [alex-lamport.github.io/solana-agent-forensics](https://alex-lamport.github.io/solana-agent-forensics)
-
----
-
-## How to Use
-
-1. Open the tool in any browser
-2. Paste a Solana wallet address into the search field
-3. Click **Analyze** (or press Enter)
-4. Review the forensic report: identity, transaction timeline, protocol map, behavioral patterns, and reputation score
-
-Optionally expand **Advanced Options** to enter a Helius API key for enhanced throughput (larger batches, lower latency).
+🔍 **Live tool:** [alex-lamport.github.io/solana-agent-forensics](https://alex-lamport.github.io/solana-agent-forensics)
 
 ---
 
-## What It Analyzes
+## How to use
 
-| Section | Description |
-|---|---|
-| **Agent Identity** | Registry metadata (name, collection, reputation) or on-chain owner program. Shows ERC-8004 registration status. |
-| **Declared vs Real** | Compares capabilities declared in the Agent Registry against actual programs found on-chain. Flags mismatches. |
-| **Transaction Timeline** | Chart.js line chart of daily transaction volume. Filter by All, Transfers, or Program Calls. |
-| **Protocol Interaction Map** | Ranked bar chart of the top programs the agent interacts with (Jupiter, Raydium, Orca, Kamino, Marginfi, etc.). |
-| **Behavioral Analysis** | Activity pattern, frequency, peak hours, transaction type breakdown, and hourly heatmap. |
-| **Reputation Score** | Composite score (0–100) based on reliability, consistency, transparency, and community trust. |
+1. Paste any Solana wallet address in the search field
+2. Select a time period (7 days, 30, 90, 1 year, All time, or Custom)
+3. Click **Analyze**
+4. Read the forensic report
+
+Optionally expand **Advanced Options** to enter a [Helius](https://helius.dev) API key for faster throughput.
 
 ---
 
-## Behavioral States
+## What it analyzes
 
-The tool classifies each agent into one of four behavioral states:
+### Agent Identity
+- Name and status (Active / Inactive / Dormant)
+- First on-chain activity date
+- ERC-8004 Registry registration date (if registered)
+- Current SOL balance
+
+### ERC-8004 Registry Status
+- **ERC-8004 REGISTERED** — agent found in Registry with passport
+- **AGENT WALLET MATCH** — operational wallet of a registered agent
+- **NOT IN REGISTRY** — active wallet with no ERC-8004 passport
+
+### Declared vs Real Capabilities
+
+The most important panel. It compares:
+
+- **Formal Passport (scored)** — `skills[]`, `domains[]`, MCP/A2A endpoints declared in the ERC-8004 JSON file on IPFS. These enter the score.
+- **Found On-Chain** — programs actually used in transactions
+- **Text description (not scored)** — the text description in the passport does NOT enter the score calculation. Display only.
+
+Symbols:
+- ✅ **Matched** — declared AND found on-chain
+- ⚠️ **Undeclared** — used on-chain but not declared in passport
+- ❌ **Not Found** — declared but not found on-chain
+
+### Protocol Interaction Map
+
+Top 12 Solana programs used by the agent, ranked by call count. Click any name to open on Solscan. Copy icon to clipboard the program address.
+
+### Behavioral Analysis
+
+**Behavioral states:**
 
 | State | Badge | Condition | Meaning |
 |---|---|---|---|
-| **Cron Agent** | Orange | Gap CV < 0.5 | Transactions occur at regular intervals — likely a scheduled bot or automated strategy |
-| **Reactive Agent** | Green | Gap CV >= 0.5, normal frequency | Irregular timing — responds to external events, market conditions, or user actions |
-| **Dormant** | Grey | < 0.5 tx/day average | Very low activity — agent may be paused, deprecated, or awaiting triggers |
-| **High Frequency** | Red | > 50 tx/day average | Extremely active — could be an MEV bot, arbitrage agent, or high-frequency trading system |
+| High Frequency | ⚡ Red | >50 tx/day | Extremely active bot |
+| Cron Agent | ⏰ Orange | CV < 0.5 | Scheduled, regular intervals |
+| Reactive Agent | ⚡ Green | CV ≥ 0.5 | Irregular, event-driven |
+| Dormant | 💤 Grey | <0.5 tx/day | Inactive or paused |
 
-Gap CV (Coefficient of Variation) measures how regular the timing between transactions is. Low CV = scheduled. High CV = event-driven.
+**CV (Coefficient of Variation)** — measures the regularity of intervals between transactions. Low CV = cron-scheduled. High CV = reactive/event-driven.
+
+**Hourly Heatmap** — hourly distribution of transactions (UTC). Visually reveals if the agent is a cron job (uniform bars) or reactive (random spikes). Select a specific day from the dropdown.
+
+### Reputation Score (0–100)
+
+Composite score calculated by the tool across 4 factors:
+
+| Factor | Weight | What it measures |
+|---|---|---|
+| Declaration Accuracy | 35% | Formal passport vs on-chain coherence |
+| Reliability | 30% | Transaction success rate |
+| Consistency | 20% | Behavioral regularity |
+| Community Trust | 15% | Total activity volume |
+
+**Declaration Accuracy labels:**
+- **VERIFIED** (100%) — declared skills match on-chain protocol usage
+- **PARTIAL** (40%) — has MCP/A2A endpoints but no formal skill taxonomy
+- **MISMATCH** (10%) — declared skills don't match real on-chain activity
+- **EMPTY PASSPORT** (0%) — no skills/domains/endpoints in the JSON passport
+
+⚠️ This score is independent from the 8004market score. 8004market measures reachability (does the agent respond to pings?). λ Forensics measures honesty (does it do what it claims?).
 
 ---
 
-## Tech Stack
+## Known discrepancies
+
+**Tool score vs 8004market score** — different methodologies. An agent can score 100/100 on 8004market (responds to pings) and 0/100 on λ Forensics (empty passport, does something else).
+
+**Tx count vs Solscan activities** — the tool counts signatures (transactions). Solscan counts events (each tx can generate 5–10 events). It is normal for Solscan to show higher numbers.
+
+**NOT IN REGISTRY** — may mean the address entered is the agent's operational wallet, not the NFT owner. The tool automatically searches by owner, creator, and agentWallet.
+
+**Two registration dates** — "First on-chain activity" is read from the Solana RPC. "Registry registered" is read from ERC-8004. They can differ if the agent was registered before operating.
+
+---
+
+## Tech stack
 
 - **Single-file HTML** — no build tools, no frameworks, no dependencies to install
 - **Vanilla JavaScript** — direct Solana JSON-RPC calls via `fetch()`
 - **Chart.js 4.x** (CDN) — transaction timeline visualization
-- **Solana Public RPC** — `api.mainnet-beta.solana.com`
-- **ERC-8004 Registry** — `8004.qnt.sh/v2/graphql`
+- **Solana Public RPC** — `solana.publicnode.com` (with fallback chain)
+- **ERC-8004 Registry** — `8004-indexer-main.qnt.sh/v2/graphql` (via form-urlencoded to bypass CORS preflight)
 
 ---
 
-## Deploy to GitHub Pages
-
-1. Fork or clone this repository
-2. Go to **Settings → Pages**
-3. Under **Source**, select **Deploy from a branch**
-4. Choose `main` branch, `/ (root)` folder
-5. Click **Save** — your site will be live at `https://<username>.github.io/solana-agent-forensics`
-
-Or deploy manually:
+## Deploy
 
 ```bash
-git init
-git add index.html README.md
-git commit -m "Initial release: Solana Agent Forensics v1.0"
-git branch -M main
-git remote add origin https://github.com/<username>/solana-agent-forensics.git
-git push -u origin main
+git clone https://github.com/alex-lamport/solana-agent-forensics.git
+cd solana-agent-forensics
+# Open index.html directly or serve locally:
+python3 -m http.server 8080
+# Then open http://localhost:8080
 ```
 
-Then enable GitHub Pages in the repository settings.
-
----
-
-## Sister Tool
-
-[Sail Money Forensics](https://alex-lamport.github.io/sail-forensics) — forensic analysis for Sail Money protocol
+For GitHub Pages: Settings → Pages → Source: main branch, / (root).
 
 ---
 
 ## Credits
 
 - **[QuantuLabs / Quantu AI](https://quantulabs.ai)** — ERC-8004 Agent Registry standard
-- **[ERC-8004 Registry Docs](https://8004.qnt.sh)** — Registry API and specification
+- **[ERC-8004 Registry](https://8004.qnt.sh)** — specification and docs
 - Built by [@alex_lamports](https://twitter.com/alex_lamports)
 
 ---
