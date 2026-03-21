@@ -1537,14 +1537,16 @@ const REGISTRY_REST = 'https://8004-indexer-main.qnt.sh/rest/v1/agents';
 const CORS_PROXY = 'https://api.allorigins.win/raw?url=';
 
 async function fetchRegistryAgent(address) {
-    // 1) Cerca per owner
-    const byOwner = await registryRestQuery('owner', address);
-    if (byOwner) return { ...byOwner, _matchType: 'owner' };
-
-    // 2) Se non trovato, cerca per agent_wallet
-    const byWallet = await registryRestQuery('agent_wallet', address);
-    if (byWallet) return { ...byWallet, _matchType: 'agentWallet' };
-
+    // Cerca in ordine: owner → creator → agent_wallet → asset (NFT ID)
+    for (const [field, matchType] of [
+        ['owner', 'owner'],
+        ['creator', 'creator'],
+        ['agent_wallet', 'agentWallet'],
+        ['asset', 'asset'],
+    ]) {
+        const result = await registryRestQuery(field, address);
+        if (result) return { ...result, _matchType: matchType };
+    }
     return null;
 }
 
@@ -1953,7 +1955,9 @@ function renderIdentity(p) {
         statusEl.className = 'badge badge-inactive';
     }
 
-    document.getElementById('agentCreator').textContent = p.ownerProgram;
+    // Creator: dal registry se disponibile, altrimenti Solana account owner
+    const creatorAddr = reg?.creator || reg?.owner || p.ownerProgram;
+    document.getElementById('agentCreator').textContent = creatorAddr;
     document.getElementById('agentDate').textContent = p.firstSeen
         ? p.firstSeen.toISOString().slice(0, 10) : '—';
 
@@ -1982,10 +1986,11 @@ function renderRegistryInfo(p) {
 
     const rf = reg.registrationFile || {};
     const stats = reg.stats || {};
-    const isWalletMatch = reg._matchType === 'agentWallet';
+    const matchType = reg._matchType || 'owner';
+    const isDirectOwner = matchType === 'owner' || matchType === 'creator';
 
-    // Nome agente dal registrationFile
-    const agentName = rf.name || '(unnamed)';
+    // Nome agente: regFile (IPFS) > nftName (REST) > registrationFile.name
+    const agentName = p.regFile?.name || reg.nftName || rf.name || '(unnamed)';
 
     // Data registrazione (puo' essere ISO string o timestamp unix)
     let regDate = '—';
@@ -2001,10 +2006,14 @@ function renderRegistryInfo(p) {
 
     const desc = rf.description || '';
 
-    // Badge
-    const matchBadge = isWalletMatch
-        ? '<span class="badge badge-wallet-match">Agent Wallet Match</span>'
-        : '<span class="badge badge-registry">ERC-8004 Registered</span>';
+    // Badge per tipo di match
+    const badgeMap = {
+        owner:       '<span class="badge badge-registry">ERC-8004 Registered</span>',
+        creator:     '<span class="badge badge-registry">ERC-8004 Creator</span>',
+        agentWallet: '<span class="badge badge-wallet-match">Agent Wallet Match</span>',
+        asset:       '<span class="badge badge-wallet-match">Asset ID Match</span>',
+    };
+    const matchBadge = badgeMap[matchType] || badgeMap.owner;
 
     // Registration file details
     const rfParts = [];
@@ -2017,8 +2026,8 @@ function renderRegistryInfo(p) {
     const skillStr = Array.isArray(skills) && skills.length > 0 ? skills.map(s => escapeHtml(String(s))).join(', ') : '';
     const domainStr = Array.isArray(domains) && domains.length > 0 ? domains.map(d => escapeHtml(String(d))).join(', ') : '';
 
-    // Owner info per wallet match
-    const ownerInfo = isWalletMatch && reg.owner
+    // Owner info se il match non e' per owner diretto
+    const ownerInfo = !isDirectOwner && reg.owner
         ? `<span>Owner: <code class="mono">${escapeHtml(reg.owner.slice(0, 6) + '...' + reg.owner.slice(-4))}</code></span>`
         : '';
 
