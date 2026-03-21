@@ -2413,17 +2413,46 @@ function heatmapColor(t) {
 
 function renderShareButton(p) {
     const container = document.getElementById('shareRow');
-    const addrShort = truncateAddr(p.address);
-    const state = getAgentState(p);
-    const protocolCount = p.protocolsUsed.filter(x => x.name !== 'Compute Budget').length;
+    const reg = p.registryAgent;
+    const c = p._comparison;
+    const skipProgs = new Set(['Compute Budget', 'SPL Noop', 'System Program', 'Assoc. Token Program']);
+    const topProgs = p.protocolsUsed.filter(x => !skipProgs.has(x.name));
+    const top1 = topProgs[0];
+    const top3Names = topProgs.slice(0, 3).map(x => x.name).join(', ') || 'none';
+    const txCount = p.totalTxCount.toLocaleString();
 
-    const tweetText = encodeURIComponent(
-        `I analyzed agent ${addrShort} on @solana \u2014 ${p.totalTxCount} txs, ` +
-        `${protocolCount} protocols, ${state.label} pattern detected.\n` +
-        `Forensic report: alex-lamport.github.io/solana-agent-forensics\n` +
-        `via @alex_lamports #SolanaAI #DeFi`
-    );
+    let tweetLines;
 
+    if (reg && c) {
+        // Registrato
+        const agentName = p.regFile?.name || reg.nftName || reg.registrationFile?.name || truncateAddr(p.address);
+        const declaredStr = c.skills.length > 0
+            ? c.skills.slice(0, 2).map(s => s.split('/').pop().replace(/_/g, ' ')).join(', ')
+            : 'empty passport';
+
+        tweetLines = [
+            `I analyzed ${agentName} on @solana (ERC-8004 registered)`,
+            `\u2192 ${txCount} txs | ${top1 ? top1.name + ': ' + top1.count.toLocaleString() + ' calls' : 'no calls'}`,
+            `\u2192 Declared: ${declaredStr}`,
+            `\u2192 Reality: ${top3Names}`,
+            `Forensic report: alex-lamport.github.io/solana-agent-forensics`,
+            `\u03BB Forensics \u2014 on-chain truth, no spin.`,
+            `via @alex_lamports #SolanaAI #DeFi`,
+        ];
+    } else {
+        // Non registrato
+        const state = getAgentState(p);
+        tweetLines = [
+            `I analyzed ${truncateAddr(p.address)} on @solana \u2014 not in ERC-8004 Registry`,
+            `\u2192 ${txCount} txs | Top protocol: ${top1 ? top1.name + ' (' + top1.count.toLocaleString() + ' calls)' : 'none'}`,
+            `\u2192 Behavioral pattern: ${state.label}`,
+            `Forensic report: alex-lamport.github.io/solana-agent-forensics`,
+            `\u03BB Forensics \u2014 on-chain truth, no spin.`,
+            `via @alex_lamports #SolanaAI #DeFi`,
+        ];
+    }
+
+    const tweetText = encodeURIComponent(tweetLines.join('\n'));
     const tweetUrl = `https://twitter.com/intent/tweet?text=${tweetText}`;
 
     container.innerHTML = `
