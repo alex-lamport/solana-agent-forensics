@@ -370,6 +370,23 @@
         /* ── Charts ── */
         .chart-container { position: relative; width: 100%; height: 280px; min-height: 280px; }
         .chart-container canvas { width: 100% !important; height: 100% !important; }
+        .date-filter {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .date-input {
+            background: var(--card);
+            border: 1px solid var(--card-border);
+            border-radius: 6px;
+            color: var(--text);
+            padding: 5px 8px;
+            font-size: 0.72rem;
+            font-family: var(--mono);
+            outline: none;
+            color-scheme: dark;
+        }
+        .date-input:focus { border-color: var(--purple); }
         .chart-filters {
             display: flex;
             gap: 8px;
@@ -752,11 +769,21 @@
         <div class="section">
             <div class="section-title">Transaction Timeline</div>
             <div class="card">
-                <div class="chart-filters">
-                    <button class="chip active" data-filter="all">All</button>
-                    <button class="chip" data-filter="transfers">Transfers</button>
-                    <button class="chip" data-filter="programs">Program Calls</button>
+                <div class="chart-filters" style="justify-content:space-between;flex-wrap:wrap;gap:10px">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <button class="chip active" data-filter="all">All</button>
+                        <button class="chip" data-filter="transfers">Transfers</button>
+                        <button class="chip" data-filter="programs">Program Calls</button>
+                    </div>
+                    <div class="date-filter" id="dateFilter" style="display:none">
+                        <input type="date" id="dateFrom" class="date-input" title="From date">
+                        <span style="color:var(--text-dim);font-size:0.75rem">to</span>
+                        <input type="date" id="dateTo" class="date-input" title="To date">
+                        <button class="chip" id="btnApplyDates" onclick="applyDateFilter()">Apply</button>
+                        <button class="chip" id="btnResetDates" onclick="resetDateFilter()" style="color:var(--red);border-color:rgba(255,82,82,0.3)">Reset</button>
+                    </div>
                 </div>
+                <div id="timeframeNote" style="font-size:0.72rem;color:var(--text-dim);margin-bottom:8px"></div>
                 <div class="chart-container">
                     <canvas id="timelineChart"></canvas>
                 </div>
@@ -1485,12 +1512,15 @@ function buildComparison(registryAgent, profile) {
    Main Analyze Entry Point
    ═══════════════════════════════════════════ */
 
+// Raw data salvati per permettere filtro date senza ri-fetchare
+let rawAnalysisData = null;
+
 async function analyze() {
     const address = document.getElementById('addressInput').value.trim();
     if (!address) { showError('Please enter a wallet address.'); return; }
 
-    // Reset RPC per rinegoziare ad ogni analisi
     activeRpcUrl = null;
+    rawAnalysisData = null;
 
     const btn = document.getElementById('btnAnalyze');
     hide('results');
@@ -1499,7 +1529,6 @@ async function analyze() {
     btn.disabled = true;
 
     try {
-        // Step 0: Trova un RPC che funziona
         setLoadingStatus('Connecting to Solana RPC...');
         await resolveRpc();
 
@@ -1515,37 +1544,28 @@ async function analyze() {
             throw new Error('Address not found or has no activity on Solana mainnet.');
         }
 
-        // Step 2: Fetch full tx details for the most recent 80 (per protocol/transfer parsing)
-        const sigList = (signatures || []).slice(0, 80).map(s => s.signature);
+        const allSigs = signatures || [];
+
+        // Step 2: Fetch ALL transaction details (batch per non sovraccaricare)
+        const sigList = allSigs.map(s => s.signature);
         setLoadingStatus(`Fetching ${sigList.length} transaction details...`);
         const rawTxs = await fetchTransactions(sigList);
 
-        // Step 3: Parse detailed transactions
+        // Step 3: Parse all transactions
         setLoadingStatus('Parsing transaction data...');
         const parsedTxs = rawTxs.map(tx => parseTx(tx, address)).filter(Boolean);
 
-        // Step 4: Compute agent profile using parsed txs + all signature timestamps
-        setLoadingStatus('Computing agent profile...');
-        const profile = computeAgentProfile(parsedTxs, signatures || []);
-        const reputation = computeReputation(profile);
+        // Salva tutto per filtro date
+        rawAnalysisData = {
+            address,
+            accountInfo,
+            allSigs,
+            parsedTxs,
+            registryAgent,
+        };
 
-        // Attach extra context
-        profile.address = address;
-        profile.ownerProgram = accountInfo?.value?.owner || '—';
-        profile.lamports = accountInfo?.value?.lamports || 0;
-        profile.reputation = reputation;
-        profile.registryAgent = registryAgent;
-
-        currentProfile = profile;
-
-        // Step 5: Render all sections
-        renderIdentity(profile);
-        renderRegistryInfo(profile);
-        renderComparison(profile);
-        renderTimeline(profile);
-        renderProtocols(profile);
-        renderBehavior(profile);
-        renderReputation(profile);
+        // Step 4: Compute e render con tutti i dati
+        renderAll(rawAnalysisData);
 
         hide('loading');
         show('results');
@@ -1557,6 +1577,83 @@ async function analyze() {
     } finally {
         btn.disabled = false;
     }
+}
+
+/** Calcola profilo e renderizza — chiamato sia all'analisi iniziale che al filtro date */
+function renderAll(raw, dateFrom = null, dateTo = null) {
+    let filteredSigs = raw.allSigs;
+    let filteredTxs = raw.parsedTxs;
+
+    // Applica filtro date se presente
+    if (dateFrom || dateTo) {
+        const fromTs = dateFrom ? new Date(dateFrom + 'T00:00:00Z').getTime() / 1000 : 0;
+        const toTs = dateTo ? new Date(dateTo + 'T23:59:59Z').getTime() / 1000 : Infinity;
+
+        filteredSigs = raw.allSigs.filter(s => {
+            const t = s.blockTime;
+            return t && t >= fromTs && t <= toTs;
+        });
+        filteredTxs = raw.parsedTxs.filter(tx => {
+            const t = tx.blockTime;
+            return t && t >= fromTs && t <= toTs;
+        });
+    }
+
+    const profile = computeAgentProfile(filteredTxs, filteredSigs);
+    const reputation = computeReputation(profile);
+
+    profile.address = raw.address;
+    profile.ownerProgram = raw.accountInfo?.value?.owner || '—';
+    profile.lamports = raw.accountInfo?.value?.lamports || 0;
+    profile.reputation = reputation;
+    profile.registryAgent = raw.registryAgent;
+    // Totale reale (non filtrato) per contesto
+    profile.totalSigsUnfiltered = raw.allSigs.length;
+    profile.totalParsedUnfiltered = raw.parsedTxs.length;
+    profile.isFiltered = !!(dateFrom || dateTo);
+    profile.filterFrom = dateFrom;
+    profile.filterTo = dateTo;
+
+    currentProfile = profile;
+
+    renderIdentity(profile);
+    renderRegistryInfo(profile);
+    renderComparison(profile);
+    renderTimeline(profile);
+    renderProtocols(profile);
+    renderBehavior(profile);
+    renderReputation(profile);
+    setupDateFilter(profile);
+}
+
+/** Configura il filtro date con i valori min/max */
+function setupDateFilter(p) {
+    const filterDiv = document.getElementById('dateFilter');
+    const fromInput = document.getElementById('dateFrom');
+    const toInput = document.getElementById('dateTo');
+
+    filterDiv.style.display = 'flex';
+
+    if (p.firstSeen && !p.isFiltered) {
+        fromInput.value = p.firstSeen.toISOString().slice(0, 10);
+        toInput.value = (p.lastSeen || new Date()).toISOString().slice(0, 10);
+    }
+    if (p.firstSeen) fromInput.min = p.firstSeen.toISOString().slice(0, 10);
+    toInput.max = new Date().toISOString().slice(0, 10);
+}
+
+function applyDateFilter() {
+    if (!rawAnalysisData) return;
+    const from = document.getElementById('dateFrom').value || null;
+    const to = document.getElementById('dateTo').value || null;
+    renderAll(rawAnalysisData, from, to);
+}
+
+function resetDateFilter() {
+    if (!rawAnalysisData) return;
+    document.getElementById('dateFrom').value = '';
+    document.getElementById('dateTo').value = '';
+    renderAll(rawAnalysisData);
 }
 
 /* ═══════════════════════════════════════════
@@ -1678,6 +1775,22 @@ function renderComparison(p) {
     const comparison = buildComparison(reg, p);
     section.style.display = 'block';
 
+    // Mostra il timeframe dell'analisi
+    const fromStr = p.firstSeen ? p.firstSeen.toISOString().slice(0, 10) : '?';
+    const toStr = p.lastSeen ? p.lastSeen.toISOString().slice(0, 10) : '?';
+    const periodHtml = `<div style="font-size:0.75rem;color:var(--text-dim);margin-bottom:16px">` +
+        `On-chain analysis period: <strong>${fromStr}</strong> to <strong>${toStr}</strong> — ` +
+        `${p.totalTxCount} transactions analyzed for protocols` +
+        (p.isFiltered ? ' (date filter active)' : '') + `</div>`;
+
+    // Rimuovi nota precedente se esiste
+    const oldNote = grid.parentElement.querySelector('.comparison-period-note');
+    if (oldNote) oldNote.remove();
+    const noteEl = document.createElement('div');
+    noteEl.className = 'comparison-period-note';
+    noteEl.innerHTML = periodHtml;
+    grid.parentElement.insertBefore(noteEl, grid);
+
     // Left column: declared capabilities
     let declaredHtml = `<div class="comparison-col">
         <h4><span class="dot dot-declared"></span> Declared in Registry</h4>
@@ -1775,10 +1888,20 @@ function renderTimeline(p) {
 
     if (timelineChart) { timelineChart.destroy(); timelineChart = null; }
 
+    // Mostra timeframe
+    const tfNote = document.getElementById('timeframeNote');
     if (days.length === 0) {
-        container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:280px;color:var(--text-dim);font-size:0.85rem">No timestamped transactions found</div>';
+        container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:280px;color:var(--text-dim);font-size:0.85rem">No timestamped transactions found in this period</div>';
+        tfNote.textContent = p.isFiltered ? `Filtered: ${p.filterFrom || '...'} to ${p.filterTo || '...'}. No data in range.` : '';
         return;
     }
+
+    const firstDay = days[0];
+    const lastDay = days[days.length - 1];
+    const totalInRange = p.totalTxCount;
+    const filteredLabel = p.isFiltered ? ' (filtered)' : '';
+    tfNote.innerHTML = `Showing <strong>${totalInRange}</strong> transactions from <strong>${firstDay}</strong> to <strong>${lastDay}</strong>${filteredLabel} — ${days.length} day(s) of activity` +
+        (p.totalSigsUnfiltered && p.totalSigsUnfiltered !== totalInRange ? ` (${p.totalSigsUnfiltered} total on-chain)` : '');
 
     // Ricostruisci il canvas
     container.innerHTML = '<canvas id="timelineChart"></canvas>';
