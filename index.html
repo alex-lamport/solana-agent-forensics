@@ -1543,26 +1543,24 @@ function computeReputation(profile, declarationAccuracy = null) {
 }
 
 /* ═══════════════════════════════════════════
-   ERC-8004 Registry Lookup (GraphQL + REST fallback)
+   ERC-8004 Registry Lookup (GraphQL via form-urlencoded)
+
+   CORS fix: application/x-www-form-urlencoded e' una "simple request"
+   — il browser NON fa preflight OPTIONS, evitando il blocco CORS.
    ═══════════════════════════════════════════ */
 
 const REGISTRY_GQL = 'https://8004-indexer-main.qnt.sh/v2/graphql';
-const REGISTRY_REST = 'https://8004-indexer-main.qnt.sh/rest/v1/agents';
 const CORS_PROXY = 'https://api.allorigins.win/raw?url=';
 
-const AGENT_GQL_FIELDS = `
-    id owner creator agentWallet createdAt totalFeedback
+const AGENT_GQL_FIELDS = `id owner creator agentWallet createdAt totalFeedback
     registrationFile { name description active mcpEndpoint a2aEndpoint oasfSkills oasfDomains }
-    stats { totalFeedback averageFeedbackValue }
-`;
+    stats { totalFeedback averageFeedbackValue }`;
 
 async function fetchRegistryAgent(address) {
-    // Cerca in ordine: owner → creator → agentWallet → id (asset)
     for (const [field, matchType] of [
         ['owner', 'owner'],
         ['creator', 'creator'],
         ['agentWallet', 'agentWallet'],
-        ['id', 'asset'],
     ]) {
         const agent = await registryGqlQuery(field, address);
         if (agent) return { ...agent, _matchType: matchType };
@@ -1571,49 +1569,43 @@ async function fetchRegistryAgent(address) {
 }
 
 async function registryGqlQuery(field, value) {
-    // REST field name mapping
-    const restFieldMap = { owner: 'owner', creator: 'creator', agentWallet: 'agent_wallet', id: 'asset' };
-    const restField = restFieldMap[field] || field;
-    const restUrl = `${REGISTRY_REST}?${restField}=eq.${value}&limit=1`;
+    const gqlQuery = `{ agents(first:1, where:{${field}:"${value}"}) { ${AGENT_GQL_FIELDS} } }`;
 
-    // Strategia: proxy CORS prima (affidabile), poi diretto (puo' fallire per preflight)
-    const attempts = [
-        { url: CORS_PROXY + encodeURIComponent(restUrl), type: 'rest-proxy' },
-        { url: restUrl, type: 'rest-direct' },
-    ];
+    try {
+        // form-urlencoded = simple request = no preflight = no CORS block
+        const body = new URLSearchParams();
+        body.set('query', gqlQuery);
 
-    for (const { url, type } of attempts) {
-        try {
-            const res = await fetch(url, { method: 'GET' });
-            if (!res.ok) continue;
-            const data = await res.json();
-            if (!Array.isArray(data) || data.length === 0) return null;
-            const agent = data[0];
-            console.log('Registry found via', type);
-            return {
-                id: agent.asset,
-                owner: agent.owner,
-                creator: agent.creator,
-                agentWallet: agent.agent_wallet,
-                createdAt: agent.created_at,
-                totalFeedback: agent.feedback_count,
-                nftName: agent.nft_name,
-                registrationFile: {
-                    name: agent.nft_name,
-                    description: null,
-                    active: agent.atom_enabled,
-                },
-                stats: {
-                    totalFeedback: String(agent.feedback_count || 0),
-                    averageFeedbackValue: agent.raw_avg_score != null ? String(agent.raw_avg_score) : null,
-                },
-                agentUri: agent.agent_uri,
-            };
-        } catch (e) {
-            console.warn(`Registry ${type} failed:`, e.message);
-        }
+        const res = await fetch(REGISTRY_GQL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString(),
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const agents = json.data?.agents;
+        if (!agents || agents.length === 0) return null;
+
+        const a = agents[0];
+        const rf = a.registrationFile || {};
+        console.log('Registry found via GraphQL:', rf.name || a.id);
+        return {
+            id: a.id,
+            owner: a.owner,
+            creator: a.creator,
+            agentWallet: a.agentWallet,
+            createdAt: a.createdAt,
+            totalFeedback: a.totalFeedback,
+            nftName: rf.name,
+            registrationFile: rf,
+            stats: a.stats || {},
+            agentUri: null,
+        };
+    } catch (e) {
+        console.warn('Registry GraphQL failed:', e.message);
+        return null;
     }
-    return null;
 }
 
 /* ═══════════════════════════════════════════
@@ -1840,29 +1832,21 @@ async function analyze() {
         setLoadingStatus('Parsing transaction data...');
         const parsedTxs = rawTxs.map(tx => parseTx(tx, address)).filter(Boolean);
 
-        // Step 4: Fetch registration file — prova agent_uri, poi usa GraphQL registrationFile
+        // Step 4: Build regFile dai dati GraphQL (gia' completi, no IPFS fetch necessario)
         let regFile = null;
-        if (registryAgent) {
-            if (registryAgent.agentUri) {
-                setLoadingStatus('Fetching ERC-8004 registration file...');
-                regFile = await fetchRegistrationFile(registryAgent.agentUri);
-            }
-            // Se il fetch IPFS fallisce, usa i dati dalla GraphQL
-            if (!regFile && registryAgent.registrationFile?.name) {
-                regFile = {
-                    name: registryAgent.registrationFile.name,
-                    description: registryAgent.registrationFile.description,
-                    active: registryAgent.registrationFile.active,
-                    services: [],
-                    skills: registryAgent.registrationFile.oasfSkills || [],
-                    domains: registryAgent.registrationFile.oasfDomains || [],
-                };
-                // Ricostruisci services da endpoint fields
-                if (registryAgent.registrationFile.mcpEndpoint)
-                    regFile.services.push({ name: 'MCP', endpoint: registryAgent.registrationFile.mcpEndpoint });
-                if (registryAgent.registrationFile.a2aEndpoint)
-                    regFile.services.push({ name: 'A2A', endpoint: registryAgent.registrationFile.a2aEndpoint });
-            }
+        if (registryAgent?.registrationFile?.name) {
+            const rf = registryAgent.registrationFile;
+            regFile = {
+                name: rf.name,
+                description: rf.description,
+                active: rf.active,
+                services: [],
+                skills: rf.oasfSkills || [],
+                domains: rf.oasfDomains || [],
+                x402Support: false,
+            };
+            if (rf.mcpEndpoint) regFile.services.push({ name: 'MCP', endpoint: rf.mcpEndpoint });
+            if (rf.a2aEndpoint) regFile.services.push({ name: 'A2A', endpoint: rf.a2aEndpoint });
         }
 
         // Salva tutto per filtro date
