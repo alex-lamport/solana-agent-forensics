@@ -1305,67 +1305,66 @@ function computeReputation(profile) {
 }
 
 /* ═══════════════════════════════════════════
-   ERC-8004 Registry GraphQL Lookup
+   ERC-8004 Registry Lookup (REST API + CORS proxy)
    ═══════════════════════════════════════════ */
 
-/* Indexer endpoints (mainnet) — con fallback */
-const REGISTRY_GQL_ENDPOINTS = [
-    'https://8004-indexer-main.qnt.sh/v2/graphql',
-    'https://8004-indexer-main2.qnt.sh/v2/graphql',
-];
-
-const REGISTRY_AGENT_FIELDS = `
-    id
-    owner
-    creator
-    agentWallet
-    createdAt
-    totalFeedback
-    registrationFile {
-        name description active image
-        mcpEndpoint a2aEndpoint
-        oasfSkills oasfDomains
-    }
-    stats {
-        totalFeedback
-        averageFeedbackValue
-    }
-`;
+const REGISTRY_REST = 'https://8004-indexer-main.qnt.sh/rest/v1/agents';
+const CORS_PROXY = 'https://api.allorigins.win/raw?url=';
 
 async function fetchRegistryAgent(address) {
     // 1) Cerca per owner
-    const byOwner = await registryQuery(
-        `query($addr: String!) { agents(where: { owner: $addr }, first: 1) { ${REGISTRY_AGENT_FIELDS} } }`,
-        { addr: address }
-    );
+    const byOwner = await registryRestQuery('owner', address);
     if (byOwner) return { ...byOwner, _matchType: 'owner' };
 
-    // 2) Se non trovato, cerca per agentWallet
-    const byWallet = await registryQuery(
-        `query($addr: String!) { agents(where: { agentWallet: $addr }, first: 1) { ${REGISTRY_AGENT_FIELDS} } }`,
-        { addr: address }
-    );
+    // 2) Se non trovato, cerca per agent_wallet
+    const byWallet = await registryRestQuery('agent_wallet', address);
     if (byWallet) return { ...byWallet, _matchType: 'agentWallet' };
 
     return null;
 }
 
-async function registryQuery(query, variables) {
-    for (const url of REGISTRY_GQL_ENDPOINTS) {
+async function registryRestQuery(field, value) {
+    const restUrl = `${REGISTRY_REST}?${field}=eq.${value}&limit=1`;
+
+    // Prima prova diretta (funziona se il server manda CORS headers)
+    const urls = [restUrl, CORS_PROXY + encodeURIComponent(restUrl)];
+
+    for (const url of urls) {
         try {
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, variables }),
-            });
+            const res = await fetch(url, { method: 'GET' });
             if (!res.ok) continue;
-            const json = await res.json();
-            if (json.errors || !json.data) continue;
-            const agents = json.data.agents;
-            if (!agents || agents.length === 0) return null;
-            return agents[0];
+            const data = await res.json();
+            if (!Array.isArray(data) || data.length === 0) return null;
+            const agent = data[0];
+            // Normalizza i nomi dei campi REST (snake_case → camelCase)
+            return {
+                id: agent.asset,
+                owner: agent.owner,
+                creator: agent.creator,
+                agentWallet: agent.agent_wallet,
+                createdAt: agent.created_at,
+                totalFeedback: agent.feedback_count,
+                nftName: agent.nft_name,
+                registrationFile: {
+                    name: agent.nft_name,
+                    description: null,  // Non disponibile nella REST compatta
+                    active: agent.atom_enabled,
+                    mcpEndpoint: null,
+                    a2aEndpoint: null,
+                    oasfSkills: null,
+                    oasfDomains: null,
+                },
+                stats: {
+                    totalFeedback: String(agent.feedback_count || 0),
+                    averageFeedbackValue: agent.raw_avg_score != null ? String(agent.raw_avg_score) : null,
+                },
+                trustTier: agent.trust_tier,
+                qualityScore: agent.quality_score,
+                collection: agent.collection,
+                agentUri: agent.agent_uri,
+            };
         } catch (e) {
-            console.warn('Registry lookup failed on', url, e.message);
+            console.warn('Registry REST failed:', url.slice(0, 60), e.message);
         }
     }
     return null;
@@ -1583,9 +1582,12 @@ function renderRegistryInfo(p) {
     // Nome agente dal registrationFile
     const agentName = rf.name || '(unnamed)';
 
-    // Data registrazione (createdAt e' un timestamp unix in secondi come BigInt string)
-    const createdTs = parseInt(reg.createdAt);
-    const regDate = createdTs ? new Date(createdTs * 1000).toISOString().slice(0, 10) : '—';
+    // Data registrazione (puo' essere ISO string o timestamp unix)
+    let regDate = '—';
+    if (reg.createdAt) {
+        const d = new Date(isNaN(reg.createdAt) ? reg.createdAt : parseInt(reg.createdAt) * 1000);
+        if (!isNaN(d)) regDate = d.toISOString().slice(0, 10);
+    }
 
     // Reputation dal campo stats
     const feedbackCount = parseInt(stats.totalFeedback) || parseInt(reg.totalFeedback) || 0;
