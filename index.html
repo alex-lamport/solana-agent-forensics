@@ -1571,55 +1571,25 @@ async function fetchRegistryAgent(address) {
 }
 
 async function registryGqlQuery(field, value) {
-    const query = `query($v: String!) { agents(first: 1, where: { ${field}: $v }) { ${AGENT_GQL_FIELDS} } }`;
-
-    // 1) Prova GraphQL diretta
-    try {
-        const res = await fetch(REGISTRY_GQL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query, variables: { v: value } }),
-        });
-        if (res.ok) {
-            const json = await res.json();
-            if (json.data?.agents?.length > 0) return normalizeGqlAgent(json.data.agents[0]);
-            if (json.data?.agents?.length === 0) return null;
-        }
-    } catch (e) {
-        console.warn('Registry GraphQL failed:', e.message);
-    }
-
-    // 2) Fallback: REST + CORS proxy (snake_case field names)
+    // REST field name mapping
     const restFieldMap = { owner: 'owner', creator: 'creator', agentWallet: 'agent_wallet', id: 'asset' };
     const restField = restFieldMap[field] || field;
-    return registryRestFallback(restField, value);
-}
+    const restUrl = `${REGISTRY_REST}?${restField}=eq.${value}&limit=1`;
 
-function normalizeGqlAgent(a) {
-    const rf = a.registrationFile || {};
-    return {
-        id: a.id,
-        owner: a.owner,
-        creator: a.creator,
-        agentWallet: a.agentWallet,
-        createdAt: a.createdAt,
-        totalFeedback: a.totalFeedback,
-        nftName: rf.name,
-        registrationFile: rf,
-        stats: a.stats || {},
-        agentUri: null, // Non disponibile in GraphQL, il regFile viene fetchato separatamente
-    };
-}
+    // Strategia: proxy CORS prima (affidabile), poi diretto (puo' fallire per preflight)
+    const attempts = [
+        { url: CORS_PROXY + encodeURIComponent(restUrl), type: 'rest-proxy' },
+        { url: restUrl, type: 'rest-direct' },
+    ];
 
-async function registryRestFallback(field, value) {
-    const restUrl = `${REGISTRY_REST}?${field}=eq.${value}&limit=1`;
-    for (const url of [restUrl, CORS_PROXY + encodeURIComponent(restUrl)]) {
+    for (const { url, type } of attempts) {
         try {
             const res = await fetch(url, { method: 'GET' });
             if (!res.ok) continue;
             const data = await res.json();
             if (!Array.isArray(data) || data.length === 0) return null;
             const agent = data[0];
+            console.log('Registry found via', type);
             return {
                 id: agent.asset,
                 owner: agent.owner,
@@ -1640,7 +1610,7 @@ async function registryRestFallback(field, value) {
                 agentUri: agent.agent_uri,
             };
         } catch (e) {
-            console.warn('Registry REST fallback failed:', e.message);
+            console.warn(`Registry ${type} failed:`, e.message);
         }
     }
     return null;
@@ -2241,11 +2211,15 @@ function escapeHtml(str) {
 }
 
 function renderTimeline(p) {
-    const canvas = document.getElementById('timelineChart');
-    const container = canvas.parentElement;
-    const days = Object.keys(p.dailyMap).sort();
-
     if (timelineChart) { timelineChart.destroy(); timelineChart = null; }
+
+    // Trova il container — il canvas potrebbe essere stato rimpiazzato
+    let container = document.querySelector('.chart-container');
+    if (!container) return;
+    // Ricrea il canvas pulito
+    container.innerHTML = '<canvas id="timelineChart"></canvas>';
+
+    const days = Object.keys(p.dailyMap).sort();
 
     const tfNote = document.getElementById('timeframeNote');
     if (days.length === 0) {
@@ -2259,7 +2233,6 @@ function renderTimeline(p) {
     const filteredLabel = p.isFiltered ? ' <span style="color:#ffa500">(filtered)</span>' : '';
     tfNote.innerHTML = `<strong>${p.totalTxCount}</strong> signatures · <strong>${firstDay}</strong> to <strong>${lastDay}</strong> · ${days.length} day(s)${filteredLabel}`;
 
-    // Ricostruisci il canvas
     container.innerHTML = '<canvas id="timelineChart"></canvas>';
     const ctx = document.getElementById('timelineChart').getContext('2d');
 
