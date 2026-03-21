@@ -332,10 +332,15 @@
         .mono { font-family: var(--mono); font-size: 0.8rem; }
         .agent-desc { font-size: 0.85rem; color: var(--text-dim); margin-top: 4px; }
         .copy-btn {
-            background: none; border: none; color: var(--text-dim);
-            cursor: pointer; font-size: 0.75rem; padding: 2px 4px;
+            background: none; border: none;
+            cursor: pointer; padding: 2px 4px;
+            opacity: 0.35;
+            transition: opacity 0.15s;
+            display: inline-flex;
+            align-items: center;
         }
-        .copy-btn:hover { color: var(--text); }
+        .copy-btn:hover { opacity: 0.8; }
+        .copy-btn svg { width: 13px; height: 13px; }
 
         /* ── Registry Info Row ── */
         .registry-row {
@@ -473,7 +478,8 @@
         }
         .protocol-name a { color: var(--text-dim); transition: color 0.15s; }
         .protocol-name a:hover { color: var(--purple); text-decoration: none; }
-        .protocol-name .copy-btn { font-size: 0.65rem; padding: 0 2px; flex-shrink: 0; }
+        .protocol-name .copy-btn { padding: 0 2px; flex-shrink: 0; }
+        .protocol-name .copy-btn svg { width: 11px; height: 11px; }
         .protocol-bar-bg {
             height: 24px;
             background: rgba(0, 194, 255, 0.08);
@@ -813,7 +819,7 @@
                         </div>
                         <div class="meta-row">
                             <span>Creator: <code class="mono" id="agentCreator">—</code>
-                                <button class="copy-btn" onclick="copyText('agentCreator')" title="Copy">&#x1F4CB;</button>
+                                <button class="copy-btn" onclick="copyText('agentCreator')" title="Copy"><svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" stroke-width="1.5"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
                             </span>
                             <span>Registered: <span id="agentDate">—</span></span>
                         </div>
@@ -2144,7 +2150,7 @@ function renderProtocols(p) {
             <div class="protocol-row">
                 <div class="protocol-name" style="${opacity}display:flex;align-items:center;gap:4px;justify-content:flex-end">
                     <a href="${solscanUrl}" target="_blank" rel="noopener" title="View on Solscan: ${escapeHtml(addr)}" style="color:inherit;text-decoration:none">${escapeHtml(displayName)}</a>
-                    <button class="copy-btn" onclick="navigator.clipboard.writeText('${addr}')" title="Copy address: ${addr}">&#x1F4CB;</button>
+                    <button class="copy-btn" onclick="navigator.clipboard.writeText('${addr}')" title="Copy address: ${addr}"><svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" stroke-width="1.5"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>
                 </div>
                 <div class="protocol-bar-bg"><div class="protocol-bar" style="width:${pct}%"></div></div>
                 <div class="protocol-count">${count}</div>
