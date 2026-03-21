@@ -1036,9 +1036,24 @@ async function rpc(method, params = []) {
    Data Fetching Engine
    ═══════════════════════════════════════════ */
 
-/** Fetch all signatures (up to limit) */
-async function fetchSignatures(address, limit = 100) {
-    return await rpc('getSignaturesForAddress', [address, { limit }]);
+/** Fetch signatures with pagination to cover more history */
+async function fetchSignatures(address, maxSigs = 1000) {
+    const all = [];
+    let before = undefined;
+    const perPage = 1000; // Solana max per request
+
+    while (all.length < maxSigs) {
+        setLoadingStatus(`Fetching signatures... (${all.length} found)`);
+        const opts = { limit: Math.min(perPage, maxSigs - all.length) };
+        if (before) opts.before = before;
+        const batch = await rpc('getSignaturesForAddress', [address, opts]);
+        if (!batch || batch.length === 0) break;
+        all.push(...batch);
+        before = batch[batch.length - 1].signature;
+        // Se ha restituito meno del richiesto, non ci sono altre pagine
+        if (batch.length < opts.limit) break;
+    }
+    return all;
 }
 
 /** Fetch account info */
@@ -1166,19 +1181,30 @@ function parseTx(tx, targetAddress) {
    computeAgentProfile(transactions)
    ═══════════════════════════════════════════ */
 
-function computeAgentProfile(parsedTxs) {
-    const totalTxCount = parsedTxs.length;
+function computeAgentProfile(parsedTxs, allSignatures = []) {
+    // allSignatures = tutte le firme (fino a 1000) per timeline e timing
+    // parsedTxs = dettagli delle ultime ~80 per parsing protocolli/trasferimenti
+
     const successful = parsedTxs.filter(t => t.success);
     const failed = parsedTxs.filter(t => !t.success);
 
-    // ── Time range ──
-    const timestamps = parsedTxs.map(t => t.blockTime).filter(Boolean).sort((a, b) => a - b);
-    const firstSeen = timestamps.length > 0 ? new Date(timestamps[0] * 1000) : null;
-    const lastSeen = timestamps.length > 0 ? new Date(timestamps[timestamps.length - 1] * 1000) : null;
+    // ── Time range (da TUTTE le firme, non solo le parsed) ──
+    const allTimestamps = (allSignatures.length > 0
+        ? allSignatures.map(s => s.blockTime)
+        : parsedTxs.map(t => t.blockTime)
+    ).filter(Boolean).sort((a, b) => a - b);
 
-    // ── Protocols used (count per program, using labels) ──
+    const totalTxCount = allSignatures.length || parsedTxs.length;
+    const totalErrors = allSignatures.length > 0
+        ? allSignatures.filter(s => s.err !== null).length
+        : failed.length;
+
+    const firstSeen = allTimestamps.length > 0 ? new Date(allTimestamps[0] * 1000) : null;
+    const lastSeen = allTimestamps.length > 0 ? new Date(allTimestamps[allTimestamps.length - 1] * 1000) : null;
+
+    // ── Protocols used (dalle parsed txs) ──
     const protocolCounts = {};
-    const protocolCountsRaw = {}; // raw program ID → count
+    const protocolCountsRaw = {};
     for (const tx of parsedTxs) {
         for (const pid of tx.programIds) {
             protocolCountsRaw[pid] = (protocolCountsRaw[pid] || 0) + 1;
@@ -1201,33 +1227,40 @@ function computeAgentProfile(parsedTxs) {
         avgTxPerDay = totalTxCount / daySpan;
     }
 
-    // ── Hourly distribution ──
+    // ── Hourly distribution (da TUTTE le firme) ──
     const hourlyDistribution = new Array(24).fill(0);
-    for (const tx of parsedTxs) {
-        if (tx.blockTime) {
-            const hour = new Date(tx.blockTime * 1000).getUTCHours();
-            hourlyDistribution[hour]++;
-        }
+    for (const ts of allTimestamps) {
+        hourlyDistribution[new Date(ts * 1000).getUTCHours()]++;
     }
     const peakHour = hourlyDistribution.indexOf(Math.max(...hourlyDistribution));
 
-    // ── Daily distribution (for timeline chart) ──
+    // ── Daily distribution per timeline (da TUTTE le firme) ──
     const dailyMap = {};
+    // Prima aggiungi tutte le firme come "all"
+    for (const sig of (allSignatures.length > 0 ? allSignatures : [])) {
+        if (sig.blockTime) {
+            const day = new Date(sig.blockTime * 1000).toISOString().slice(0, 10);
+            if (!dailyMap[day]) dailyMap[day] = { all: 0, sol_transfer: 0, spl_transfer: 0, program_call: 0, other: 0 };
+            dailyMap[day].all++;
+        }
+    }
+    // Poi aggiungi dettagli tipo dalle parsed txs
     for (const tx of parsedTxs) {
         if (tx.blockTime) {
             const day = new Date(tx.blockTime * 1000).toISOString().slice(0, 10);
             if (!dailyMap[day]) dailyMap[day] = { all: 0, sol_transfer: 0, spl_transfer: 0, program_call: 0, other: 0 };
-            dailyMap[day].all++;
+            // Se non abbiamo le firme complete, conta anche in all
+            if (allSignatures.length === 0) dailyMap[day].all++;
             dailyMap[day][tx.txType]++;
         }
     }
 
-    // ── Cron pattern detection (coefficient of variation of gaps) ──
+    // ── Cron pattern detection (da tutte le firme) ──
     let isCronPattern = false;
     let gapCV = Infinity;
-    if (timestamps.length >= 3) {
+    if (allTimestamps.length >= 3) {
         const gaps = [];
-        for (let i = 1; i < timestamps.length; i++) gaps.push(timestamps[i] - timestamps[i - 1]);
+        for (let i = 1; i < allTimestamps.length; i++) gaps.push(allTimestamps[i] - allTimestamps[i - 1]);
         const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
         const variance = gaps.reduce((s, g) => s + (g - mean) ** 2, 0) / gaps.length;
         gapCV = Math.sqrt(variance) / (mean || 1);
@@ -1254,15 +1287,15 @@ function computeAgentProfile(parsedTxs) {
 
     // ── Average gap ──
     let avgGapSec = 0;
-    if (timestamps.length > 1) {
-        const totalSpan = timestamps[timestamps.length - 1] - timestamps[0];
-        avgGapSec = totalSpan / (timestamps.length - 1);
+    if (allTimestamps.length > 1) {
+        const totalSpan = allTimestamps[allTimestamps.length - 1] - allTimestamps[0];
+        avgGapSec = totalSpan / (allTimestamps.length - 1);
     }
 
     return {
         totalTxCount,
-        successCount: successful.length,
-        failCount: failed.length,
+        successCount: totalTxCount - totalErrors,
+        failCount: totalErrors,
         firstSeen,
         lastSeen,
         protocolsUsed,
@@ -1470,11 +1503,11 @@ async function analyze() {
         setLoadingStatus('Connecting to Solana RPC...');
         await resolveRpc();
 
-        // Step 1: Fetch account info + signatures + registry in parallel
+        // Step 1: Fetch account info + all signatures + registry in parallel
         setLoadingStatus('Querying Solana mainnet + Agent Registry...');
         const [accountInfo, signatures, registryAgent] = await Promise.all([
             fetchAccountInfo(address),
-            fetchSignatures(address, 100),
+            fetchSignatures(address, 1000),
             fetchRegistryAgent(address),
         ]);
 
@@ -1482,19 +1515,18 @@ async function analyze() {
             throw new Error('Address not found or has no activity on Solana mainnet.');
         }
 
-        const sigList = (signatures || []).map(s => s.signature);
-
-        // Step 2: Fetch full transaction details
-        setLoadingStatus(`Fetching ${sigList.length} transactions...`);
+        // Step 2: Fetch full tx details for the most recent 80 (per protocol/transfer parsing)
+        const sigList = (signatures || []).slice(0, 80).map(s => s.signature);
+        setLoadingStatus(`Fetching ${sigList.length} transaction details...`);
         const rawTxs = await fetchTransactions(sigList);
 
-        // Step 3: Parse each transaction
+        // Step 3: Parse detailed transactions
         setLoadingStatus('Parsing transaction data...');
         const parsedTxs = rawTxs.map(tx => parseTx(tx, address)).filter(Boolean);
 
-        // Step 4: Compute agent profile
+        // Step 4: Compute agent profile using parsed txs + all signature timestamps
         setLoadingStatus('Computing agent profile...');
-        const profile = computeAgentProfile(parsedTxs);
+        const profile = computeAgentProfile(parsedTxs, signatures || []);
         const reputation = computeReputation(profile);
 
         // Attach extra context
