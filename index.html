@@ -1455,13 +1455,24 @@ function computeAgentProfile(parsedTxs, allSignatures = []) {
         isCronPattern = gapCV < 0.5;
     }
 
-    // ── Volume ──
-    const totalVolumeSol = parsedTxs.reduce((sum, tx) => sum + tx.solTransferred, 0);
-    const totalFeesSol = parsedTxs.reduce((sum, tx) => sum + tx.fee, 0);
+    // ── Volume (da parsed txs, estrapolato al totale se campione parziale) ──
+    const parsedVolumeSol = parsedTxs.reduce((sum, tx) => sum + tx.solTransferred, 0);
+    const parsedFeesSol = parsedTxs.reduce((sum, tx) => sum + tx.fee, 0);
+    const parsedCount = parsedTxs.length;
+    const scaleFactor = parsedCount > 0 ? totalTxCount / parsedCount : 1;
+    const totalVolumeSol = parsedVolumeSol * scaleFactor;
+    const totalFeesSol = parsedFeesSol * scaleFactor;
+    const isEstimated = parsedCount < totalTxCount;
 
-    // ── Transaction type breakdown ──
+    // ── Transaction type breakdown (estrapolato) ──
     const txTypeBreakdown = { sol_transfer: 0, spl_transfer: 0, program_call: 0, other: 0 };
     for (const tx of parsedTxs) txTypeBreakdown[tx.txType]++;
+    // Scala al totale
+    if (isEstimated) {
+        for (const key of Object.keys(txTypeBreakdown)) {
+            txTypeBreakdown[key] = Math.round(txTypeBreakdown[key] * scaleFactor);
+        }
+    }
 
     // ── SPL token summary ──
     const splMints = new Set();
@@ -1502,6 +1513,8 @@ function computeAgentProfile(parsedTxs, allSignatures = []) {
         txTypeBreakdown,
         totalSplTransfers,
         uniqueSplMints: splMints.size,
+        parsedCount,
+        isEstimated,
     };
 }
 
@@ -2316,26 +2329,29 @@ function renderBehavior(p) {
         tb.program_call > 0 ? `${tb.program_call} calls` : '',
     ].filter(Boolean).join(', ') || 'No activity';
 
+    const est = p.isEstimated ? ' ~' : ' ';
+    const estNote = p.isEstimated ? ` (estimated from ${p.parsedCount} parsed)` : '';
+
     grid.innerHTML = `
         <div class="behavior-card">
             <div class="label">Activity Pattern</div>
             <div class="value ${p.isCronPattern ? 'color-green' : 'color-blue'}">${p.isCronPattern ? 'CRON-BASED' : 'REACTIVE'}</div>
-            <div class="sub">CV: ${p.gapCV === Infinity ? 'N/A' : p.gapCV.toFixed(2)} · ${p.isCronPattern ? 'Consistent scheduling detected' : 'Irregular / event-driven'}</div>
+            <div class="sub">CV: ${p.gapCV === Infinity ? 'N/A' : p.gapCV.toFixed(2)} · ${p.isCronPattern ? 'Consistent scheduling' : 'Event-driven'}</div>
         </div>
         <div class="behavior-card">
             <div class="label">Frequency</div>
             <div class="value color-purple">${avgPerDay}</div>
-            <div class="sub">${freqStr} avg · ${p.totalTxCount} total · ${p.totalVolumeSol.toFixed(4)} SOL moved</div>
+            <div class="sub">${freqStr} avg · ${p.totalTxCount.toLocaleString()} total txns</div>
         </div>
         <div class="behavior-card">
-            <div class="label">Peak Hours</div>
-            <div class="value color-blue">${peakStr}</div>
-            <div class="sub">Based on ${p.totalTxCount} txns · Fees: ${p.totalFeesSol.toFixed(6)} SOL</div>
+            <div class="label">SOL Volume</div>
+            <div class="value color-blue">${est}${p.totalVolumeSol.toFixed(2)} SOL</div>
+            <div class="sub">Fees:${est}${p.totalFeesSol.toFixed(4)} SOL${estNote}</div>
         </div>
         <div class="behavior-card">
             <div class="label">Transaction Types</div>
             <div class="value color-green">${typesStr}</div>
-            <div class="sub">${p.failCount} failed (${(p.failCount / Math.max(1, p.totalTxCount) * 100).toFixed(1)}% error rate)</div>
+            <div class="sub">${p.failCount} failed (${(p.failCount / Math.max(1, p.totalTxCount) * 100).toFixed(1)}% errors) · Peak: ${peakStr}</div>
         </div>`;
 
     // ── Hourly Heatmap ──
