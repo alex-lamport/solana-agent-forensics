@@ -830,7 +830,14 @@
    Solana Agent Forensics — Data Engine v2
    ═══════════════════════════════════════════ */
 
-const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com';
+/* RPC endpoints — fallback chain per aggirare problemi CORS */
+const RPC_ENDPOINTS = [
+    'https://solana-mainnet.g.alchemy.com/v2/demo',
+    'https://rpc.ankr.com/solana',
+    'https://solana.publicnode.com',
+    'https://api.mainnet-beta.solana.com',
+];
+let activeRpcUrl = null;  // risolto al primo tentativo
 let timelineChart = null;
 let currentProfile = null;
 
@@ -889,10 +896,36 @@ function setLoadingStatus(msg) {
 function getRpcUrl() {
     const heliusKey = document.getElementById('heliusKey').value.trim();
     if (heliusKey) return `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
-    return DEFAULT_RPC;
+    return activeRpcUrl || RPC_ENDPOINTS[0];
 }
 
-/* ── Solana JSON-RPC call with retry ── */
+/** Trova il primo RPC che risponde (chiamato una sola volta) */
+async function resolveRpc() {
+    if (activeRpcUrl) return activeRpcUrl;
+    const heliusKey = document.getElementById('heliusKey').value.trim();
+    if (heliusKey) {
+        activeRpcUrl = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
+        return activeRpcUrl;
+    }
+
+    for (const url of RPC_ENDPOINTS) {
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'getHealth', params: [] }),
+            });
+            if (res.ok) {
+                activeRpcUrl = url;
+                console.log('RPC attivo:', url);
+                return url;
+            }
+        } catch (_) { /* prossimo endpoint */ }
+    }
+    throw new Error('Nessun RPC Solana raggiungibile. Prova a inserire una Helius API key.');
+}
+
+/* ── Solana JSON-RPC call con retry e fallback ── */
 let rpcIdCounter = 0;
 async function rpc(method, params = []) {
     const url = getRpcUrl();
@@ -908,10 +941,20 @@ async function rpc(method, params = []) {
                 await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
                 continue;
             }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const json = await res.json();
             if (json.error) throw new Error(json.error.message);
             return json.result;
         } catch (err) {
+            // Se l'endpoint attivo fallisce, prova il prossimo
+            if (attempt === 0 && !getRpcUrl().includes('helius')) {
+                const idx = RPC_ENDPOINTS.indexOf(activeRpcUrl);
+                if (idx >= 0 && idx < RPC_ENDPOINTS.length - 1) {
+                    activeRpcUrl = RPC_ENDPOINTS[idx + 1];
+                    console.warn('Fallback RPC:', activeRpcUrl);
+                    continue;
+                }
+            }
             if (attempt === 2) throw err;
             await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
         }
@@ -935,8 +978,9 @@ async function fetchAccountInfo(address) {
 /** Fetch transactions in batches with rate-limit awareness */
 async function fetchTransactions(sigs) {
     const results = [];
-    const batchSize = getRpcUrl().includes('helius') ? 20 : 8;
-    const delayMs = getRpcUrl().includes('helius') ? 50 : 300;
+    const isHelius = getRpcUrl().includes('helius');
+    const batchSize = isHelius ? 20 : 5;
+    const delayMs = isHelius ? 50 : 400;
 
     for (let i = 0; i < sigs.length; i += batchSize) {
         setLoadingStatus(`Fetching transactions ${i + 1}–${Math.min(i + batchSize, sigs.length)} of ${sigs.length}...`);
@@ -1316,6 +1360,9 @@ async function analyze() {
     const address = document.getElementById('addressInput').value.trim();
     if (!address) { showError('Please enter a wallet address.'); return; }
 
+    // Reset RPC per rinegoziare ad ogni analisi
+    activeRpcUrl = null;
+
     const btn = document.getElementById('btnAnalyze');
     hide('results');
     hide('errorMsg');
@@ -1323,6 +1370,10 @@ async function analyze() {
     btn.disabled = true;
 
     try {
+        // Step 0: Trova un RPC che funziona
+        setLoadingStatus('Connecting to Solana RPC...');
+        await resolveRpc();
+
         // Step 1: Fetch account info + signatures + registry in parallel
         setLoadingStatus('Querying Solana mainnet + Agent Registry...');
         const [accountInfo, signatures, registryAgent] = await Promise.all([
