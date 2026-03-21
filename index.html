@@ -457,7 +457,7 @@
         .protocol-list { display: flex; flex-direction: column; gap: 12px; }
         .protocol-row {
             display: grid;
-            grid-template-columns: 180px 1fr 50px;
+            grid-template-columns: 200px 1fr 50px;
             align-items: center;
             gap: 12px;
             font-size: 0.82rem;
@@ -471,6 +471,9 @@
             text-overflow: ellipsis;
             white-space: nowrap;
         }
+        .protocol-name a { color: var(--text-dim); transition: color 0.15s; }
+        .protocol-name a:hover { color: var(--purple); text-decoration: none; }
+        .protocol-name .copy-btn { font-size: 0.65rem; padding: 0 2px; flex-shrink: 0; }
         .protocol-bar-bg {
             height: 24px;
             background: rgba(0, 194, 255, 0.08);
@@ -965,6 +968,9 @@ const KNOWN_PROGRAMS = {
     'routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS':   'Raydium Router',
     'PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY':   'Phoenix DEX',
     'srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX':    'Serum v3',
+    'pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ':   'Pump Fees',
+    '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P':    'Pump.fun AMM',
+    'pumpkinfMBRGun6HPWd4DpfLbeXFBYGd3YYreVDfhPqR':    'Pump.fun',
     'opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EQMQvR':   'OpenBook v2',
     'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo':   'Meteora DLMM',
     'Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB':  'Meteora Pools',
@@ -1365,16 +1371,18 @@ function computeAgentProfile(parsedTxs, allSignatures = []) {
     // ── Protocols used (dalle parsed txs) ──
     const protocolCounts = {};
     const protocolCountsRaw = {};
+    const labelToAddress = {}; // label → program address (per link Solscan)
     for (const tx of parsedTxs) {
         for (const pid of tx.programIds) {
             protocolCountsRaw[pid] = (protocolCountsRaw[pid] || 0) + 1;
             const label = KNOWN_PROGRAMS[pid] || pid;
             protocolCounts[label] = (protocolCounts[label] || 0) + 1;
+            if (!labelToAddress[label]) labelToAddress[label] = pid;
         }
     }
     const protocolsUsed = Object.entries(protocolCounts)
         .sort((a, b) => b[1] - a[1])
-        .map(([name, count]) => ({ name, count }));
+        .map(([name, count]) => ({ name, count, address: labelToAddress[name] }));
 
     // ── Top protocol (excluding Compute Budget & System) ──
     const excludeFromTop = new Set(['Compute Budget', 'System Program']);
@@ -2120,20 +2128,23 @@ function renderTimeline(p) {
 
 function renderProtocols(p) {
     const container = document.getElementById('protocolList');
-    // Filter out Compute Budget and SPL Noop for cleaner view
     const filtered = p.protocolsUsed.filter(x => x.name !== 'Compute Budget' && x.name !== 'SPL Noop');
     const top = filtered.slice(0, 12);
     const maxCount = top.length > 0 ? top[0].count : 1;
 
-    container.innerHTML = top.map(({ name, count }) => {
+    container.innerHTML = top.map(({ name, count, address }) => {
         const pct = (count / maxCount * 100).toFixed(0);
-        // Se il nome sembra un indirizzo (>40 char, no spazi), troncalo
+        const addr = address || name;
         const isAddress = name.length > 40 && !name.includes(' ');
         const displayName = isAddress ? name.slice(0, 8) + '...' + name.slice(-6) : name;
-        const opacity = isAddress ? ' style="opacity:0.6"' : '';
+        const opacity = isAddress ? 'opacity:0.6;' : '';
+        const solscanUrl = `https://solscan.io/account/${addr}`;
         return `
             <div class="protocol-row">
-                <div class="protocol-name" title="${escapeHtml(name)}"${opacity}>${escapeHtml(displayName)}</div>
+                <div class="protocol-name" style="${opacity}display:flex;align-items:center;gap:4px;justify-content:flex-end">
+                    <a href="${solscanUrl}" target="_blank" rel="noopener" title="View on Solscan: ${escapeHtml(addr)}" style="color:inherit;text-decoration:none">${escapeHtml(displayName)}</a>
+                    <button class="copy-btn" onclick="navigator.clipboard.writeText('${addr}')" title="Copy address: ${addr}">&#x1F4CB;</button>
+                </div>
                 <div class="protocol-bar-bg"><div class="protocol-bar" style="width:${pct}%"></div></div>
                 <div class="protocol-count">${count}</div>
             </div>`;
