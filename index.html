@@ -221,6 +221,52 @@
             padding: 80px 0;
         }
         .loading-overlay.visible { display: block; }
+
+        /* ── Period Selector ── */
+        .period-selector {
+            max-width: 680px;
+            margin: 20px auto 0;
+        }
+        .period-chips {
+            display: flex;
+            justify-content: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .period-chip {
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            border: 1px solid var(--card-border);
+            background: transparent;
+            color: var(--text-dim);
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .period-chip:hover { border-color: var(--purple); color: var(--text); }
+        .period-chip.active {
+            background: rgba(153, 69, 255, 0.2);
+            color: var(--purple);
+            border-color: var(--purple);
+        }
+        .custom-dates {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .period-banner {
+            margin-top: 10px;
+            text-align: center;
+            font-size: 0.72rem;
+            color: var(--text-dim);
+            min-height: 18px;
+        }
+        .period-banner .warn {
+            color: #ffa500;
+        }
         .spinner {
             width: 40px; height: 40px;
             border: 3px solid var(--card-border);
@@ -707,6 +753,24 @@
             </button>
         </div>
 
+        <!-- Period Selection -->
+        <div class="period-selector">
+            <div class="period-chips">
+                <button class="period-chip" data-days="7" onclick="selectPeriod(this)">7 days</button>
+                <button class="period-chip active" data-days="30" onclick="selectPeriod(this)">30 days</button>
+                <button class="period-chip" data-days="90" onclick="selectPeriod(this)">90 days</button>
+                <button class="period-chip" data-days="365" onclick="selectPeriod(this)">1 year</button>
+                <button class="period-chip" data-days="0" onclick="selectPeriod(this)">All time</button>
+                <button class="period-chip" data-days="custom" onclick="selectPeriod(this)">Custom</button>
+            </div>
+            <div class="custom-dates" id="customDates" style="display:none">
+                <input type="date" id="heroDateFrom" class="date-input" title="From">
+                <span style="color:var(--text-dim);font-size:0.75rem">to</span>
+                <input type="date" id="heroDateTo" class="date-input" title="To">
+            </div>
+            <div class="period-banner" id="periodBanner"></div>
+        </div>
+
         <div class="advanced-toggle" onclick="toggleAdvanced()">
             <span class="arrow" id="advArrow">&#9654;</span> Advanced Options
         </div>
@@ -775,12 +839,12 @@
                         <button class="chip" data-filter="transfers">Transfers</button>
                         <button class="chip" data-filter="programs">Program Calls</button>
                     </div>
-                    <div class="date-filter" id="dateFilter" style="display:none">
-                        <input type="date" id="dateFrom" class="date-input" title="From date">
-                        <span style="color:var(--text-dim);font-size:0.75rem">to</span>
-                        <input type="date" id="dateTo" class="date-input" title="To date">
-                        <button class="chip" id="btnApplyDates" onclick="applyDateFilter()">Apply</button>
-                        <button class="chip" id="btnResetDates" onclick="resetDateFilter()" style="color:var(--red);border-color:rgba(255,82,82,0.3)">Reset</button>
+                    <div class="date-filter" style="display:flex;align-items:center;gap:6px">
+                        <input type="date" id="dateFrom" class="date-input" title="Refine from">
+                        <span style="color:var(--text-dim);font-size:0.7rem">to</span>
+                        <input type="date" id="dateTo" class="date-input" title="Refine to">
+                        <button class="chip" onclick="applyDateFilter()">Filter</button>
+                        <button class="chip" onclick="resetDateFilter()" style="color:var(--red);border-color:rgba(255,82,82,0.3)">Reset</button>
                     </div>
                 </div>
                 <div id="timeframeNote" style="font-size:0.72rem;color:var(--text-dim);margin-bottom:8px"></div>
@@ -957,6 +1021,65 @@ function toggleAdvanced() {
     document.getElementById('advArrow').classList.toggle('open');
 }
 
+/* ── Period Selector ── */
+let selectedPeriodDays = 30; // default
+
+function selectPeriod(btn) {
+    document.querySelectorAll('.period-chip').forEach(c => c.classList.remove('active'));
+    btn.classList.add('active');
+    const val = btn.dataset.days;
+
+    const customDiv = document.getElementById('customDates');
+    const banner = document.getElementById('periodBanner');
+
+    if (val === 'custom') {
+        customDiv.style.display = 'flex';
+        selectedPeriodDays = 'custom';
+        banner.innerHTML = 'Select a date range and click Analyze';
+        return;
+    }
+
+    customDiv.style.display = 'none';
+    selectedPeriodDays = parseInt(val);
+
+    if (selectedPeriodDays === 0) {
+        banner.innerHTML = '<span class="warn">All time — may take 1-2 minutes for active agents</span>';
+    } else if (selectedPeriodDays >= 365) {
+        banner.innerHTML = '<span class="warn">1 year — may take up to 1 minute for active agents</span>';
+    } else if (selectedPeriodDays >= 90) {
+        banner.innerHTML = 'Larger period — loading may take 15-30 seconds';
+    } else {
+        banner.innerHTML = '';
+    }
+}
+
+function getSelectedPeriod() {
+    if (selectedPeriodDays === 'custom') {
+        const from = document.getElementById('heroDateFrom').value;
+        const to = document.getElementById('heroDateTo').value;
+        return {
+            fromTs: from ? new Date(from + 'T00:00:00Z').getTime() / 1000 : 0,
+            toTs: to ? new Date(to + 'T23:59:59Z').getTime() / 1000 : Infinity,
+            fromStr: from || null,
+            toStr: to || null,
+        };
+    }
+    if (selectedPeriodDays === 0) {
+        return { fromTs: 0, toTs: Infinity, fromStr: null, toStr: null };
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const fromTs = now - (selectedPeriodDays * 86400);
+    return {
+        fromTs,
+        toTs: now,
+        fromStr: new Date(fromTs * 1000).toISOString().slice(0, 10),
+        toStr: new Date(now * 1000).toISOString().slice(0, 10),
+    };
+}
+
+// Init banner
+selectPeriod(document.querySelector('.period-chip.active'));
+
 function copyText(id) {
     navigator.clipboard.writeText(document.getElementById(id).textContent).catch(() => {});
 }
@@ -1064,20 +1187,29 @@ async function rpc(method, params = []) {
    ═══════════════════════════════════════════ */
 
 /** Fetch signatures with pagination to cover more history */
-async function fetchSignatures(address, maxSigs = 1000) {
+async function fetchSignatures(address, maxSigs = 10000, minTimestamp = 0) {
     const all = [];
     let before = undefined;
     const perPage = 1000; // Solana max per request
+    let reachedEnd = false;
 
-    while (all.length < maxSigs) {
+    while (all.length < maxSigs && !reachedEnd) {
         setLoadingStatus(`Fetching signatures... (${all.length} found)`);
         const opts = { limit: Math.min(perPage, maxSigs - all.length) };
         if (before) opts.before = before;
         const batch = await rpc('getSignaturesForAddress', [address, opts]);
         if (!batch || batch.length === 0) break;
-        all.push(...batch);
+
+        for (const sig of batch) {
+            // Se la firma e' piu' vecchia del periodo richiesto, ferma
+            if (minTimestamp > 0 && sig.blockTime && sig.blockTime < minTimestamp) {
+                reachedEnd = true;
+                break;
+            }
+            all.push(sig);
+        }
+
         before = batch[batch.length - 1].signature;
-        // Se ha restituito meno del richiesto, non ci sono altre pagine
         if (batch.length < opts.limit) break;
     }
     return all;
@@ -1532,11 +1664,15 @@ async function analyze() {
         setLoadingStatus('Connecting to Solana RPC...');
         await resolveRpc();
 
-        // Step 1: Fetch account info + all signatures + registry in parallel
+        // Periodo selezionato dall'utente
+        const period = getSelectedPeriod();
+        const maxSigs = selectedPeriodDays === 0 ? 10000 : (selectedPeriodDays >= 365 ? 5000 : 3000);
+
+        // Step 1: Fetch account info + signatures nel periodo + registry
         setLoadingStatus('Querying Solana mainnet + Agent Registry...');
         const [accountInfo, signatures, registryAgent] = await Promise.all([
             fetchAccountInfo(address),
-            fetchSignatures(address, 5000),
+            fetchSignatures(address, maxSigs, period.fromTs),
             fetchRegistryAgent(address),
         ]);
 
@@ -1544,12 +1680,15 @@ async function analyze() {
             throw new Error('Address not found or has no activity on Solana mainnet.');
         }
 
-        const allSigs = signatures || [];
+        // Filtra anche per toTs (utile per custom range)
+        const allSigs = (signatures || []).filter(s =>
+            !s.blockTime || (s.blockTime >= period.fromTs && s.blockTime <= period.toTs)
+        );
 
-        // Step 2: Fetch ALL transaction details (batch per non sovraccaricare)
-        const sigList = allSigs.map(s => s.signature);
-        setLoadingStatus(`Fetching ${sigList.length} transaction details...`);
-        const rawTxs = await fetchTransactions(sigList);
+        // Step 2: Fetch tx details — limita a 200 per non esplodere su RPC pubblico
+        const sigsToFetch = allSigs.slice(0, 200);
+        setLoadingStatus(`Fetching ${sigsToFetch.length} of ${allSigs.length} transaction details...`);
+        const rawTxs = await fetchTransactions(sigsToFetch.map(s => s.signature));
 
         // Step 3: Parse all transactions
         setLoadingStatus('Parsing transaction data...');
@@ -1623,22 +1762,14 @@ function renderAll(raw, dateFrom = null, dateTo = null) {
     renderProtocols(profile);
     renderBehavior(profile);
     renderReputation(profile);
-    setupDateFilter(profile);
-}
 
-/** Configura il filtro date con i valori min/max */
-function setupDateFilter(p) {
-    const filterDiv = document.getElementById('dateFilter');
+    // Popola i date picker inline con il range dei dati
     const fromInput = document.getElementById('dateFrom');
     const toInput = document.getElementById('dateTo');
-
-    filterDiv.style.display = 'flex';
-
-    if (p.firstSeen && !p.isFiltered) {
-        fromInput.value = p.firstSeen.toISOString().slice(0, 10);
-        toInput.value = (p.lastSeen || new Date()).toISOString().slice(0, 10);
+    if (profile.firstSeen && !profile.isFiltered) {
+        fromInput.value = profile.firstSeen.toISOString().slice(0, 10);
+        toInput.value = (profile.lastSeen || new Date()).toISOString().slice(0, 10);
     }
-    if (p.firstSeen) fromInput.min = p.firstSeen.toISOString().slice(0, 10);
     toInput.max = new Date().toISOString().slice(0, 10);
 }
 
