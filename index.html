@@ -1,0 +1,1824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Solana Agent Forensics — ERC-8004 Registry Inspector</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <style>
+        /* ── Reset & Base ── */
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+            --bg: #0d0d0d;
+            --card: #1a1a2e;
+            --card-border: rgba(153, 69, 255, 0.2);
+            --purple: #9945FF;
+            --green: #14F195;
+            --blue: #00C2FF;
+            --red: #ff5252;
+            --text: #e0e0e0;
+            --text-dim: #888;
+            --mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
+            --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            --radius: 12px;
+            --glow: 0 0 20px rgba(153, 69, 255, 0.15);
+        }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: var(--sans);
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+
+        a { color: var(--purple); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+
+        /* ── Layout ── */
+        .container { max-width: 1100px; margin: 0 auto; padding: 0 20px; }
+
+        .section { margin-bottom: 48px; }
+        .section-title {
+            font-size: 1.25rem;
+            font-weight: 700;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .section-title::before {
+            content: '';
+            width: 4px;
+            height: 20px;
+            background: var(--purple);
+            border-radius: 2px;
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--card-border);
+            border-radius: var(--radius);
+            padding: 24px;
+            box-shadow: var(--glow);
+        }
+
+        /* ── Navbar ── */
+        .navbar {
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            background: rgba(13, 13, 13, 0.85);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--card-border);
+            padding: 14px 0;
+        }
+        .navbar .container {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .navbar-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-weight: 700;
+            font-size: 1.1rem;
+        }
+        .navbar-logo {
+            width: 32px; height: 32px;
+            background: linear-gradient(135deg, var(--purple), var(--blue));
+            border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 18px;
+        }
+        .badge-protocol {
+            font-size: 0.65rem;
+            background: rgba(153, 69, 255, 0.2);
+            color: var(--purple);
+            padding: 3px 8px;
+            border-radius: 6px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+        }
+        .navbar-right { font-size: 0.8rem; color: var(--text-dim); }
+
+        /* ── Hero ── */
+        .hero {
+            text-align: center;
+            padding: 64px 0 48px;
+        }
+        .hero h1 {
+            font-size: 2.2rem;
+            font-weight: 800;
+            margin-bottom: 12px;
+            background: linear-gradient(135deg, #fff 0%, var(--purple) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        .hero p {
+            color: var(--text-dim);
+            max-width: 560px;
+            margin: 0 auto 32px;
+            font-size: 0.95rem;
+        }
+
+        .search-box {
+            max-width: 680px;
+            margin: 0 auto;
+            position: relative;
+        }
+        .search-input {
+            width: 100%;
+            padding: 16px 160px 16px 20px;
+            background: var(--card);
+            border: 1px solid var(--card-border);
+            border-radius: var(--radius);
+            color: var(--text);
+            font-family: var(--mono);
+            font-size: 0.85rem;
+            outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .search-input:focus {
+            border-color: var(--purple);
+            box-shadow: 0 0 0 3px rgba(153, 69, 255, 0.15);
+        }
+        .search-input::placeholder { color: #555; }
+
+        .btn-analyze {
+            position: absolute;
+            right: 6px;
+            top: 6px;
+            bottom: 6px;
+            padding: 0 24px;
+            background: linear-gradient(135deg, var(--purple), #7b2ff2);
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 0.85rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: opacity 0.2s, transform 0.1s;
+        }
+        .btn-analyze:hover { opacity: 0.9; }
+        .btn-analyze:active { transform: scale(0.97); }
+        .btn-analyze:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .advanced-toggle {
+            margin-top: 14px;
+            font-size: 0.8rem;
+            color: var(--text-dim);
+            cursor: pointer;
+            user-select: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .advanced-toggle:hover { color: var(--text); }
+        .advanced-toggle .arrow { transition: transform 0.2s; display: inline-block; }
+        .advanced-toggle .arrow.open { transform: rotate(90deg); }
+
+        .advanced-panel {
+            max-height: 0;
+            overflow: hidden;
+            transition: max-height 0.3s ease;
+        }
+        .advanced-panel.open { max-height: 80px; }
+
+        .helius-input {
+            margin-top: 12px;
+            max-width: 680px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .helius-input input {
+            width: 100%;
+            padding: 12px 16px;
+            background: rgba(26, 26, 46, 0.6);
+            border: 1px solid rgba(153, 69, 255, 0.1);
+            border-radius: 8px;
+            color: var(--text);
+            font-family: var(--mono);
+            font-size: 0.8rem;
+            outline: none;
+        }
+        .helius-input input:focus { border-color: var(--blue); }
+
+        /* ── Results (hidden until analysis) ── */
+        #results { display: none; }
+        #results.visible { display: block; }
+
+        /* ── Loading ── */
+        .loading-overlay {
+            display: none;
+            text-align: center;
+            padding: 80px 0;
+        }
+        .loading-overlay.visible { display: block; }
+        .spinner {
+            width: 40px; height: 40px;
+            border: 3px solid var(--card-border);
+            border-top-color: var(--purple);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin: 0 auto 16px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .loading-overlay p { color: var(--text-dim); font-size: 0.9rem; }
+
+        /* ── Error ── */
+        .error-msg {
+            display: none;
+            text-align: center;
+            padding: 32px;
+            color: var(--red);
+            font-size: 0.9rem;
+        }
+        .error-msg.visible { display: block; }
+
+        /* ── Agent Identity ── */
+        .identity-grid {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            gap: 24px;
+            align-items: start;
+        }
+        .agent-avatar {
+            width: 80px; height: 80px;
+            background: linear-gradient(135deg, rgba(153, 69, 255, 0.2), rgba(0, 194, 255, 0.2));
+            border: 2px solid var(--card-border);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 36px;
+        }
+        .identity-meta { display: flex; flex-direction: column; gap: 8px; }
+        .agent-name { font-size: 1.4rem; font-weight: 800; }
+        .meta-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 16px;
+            font-size: 0.82rem;
+            color: var(--text-dim);
+        }
+        .meta-row span { display: flex; align-items: center; gap: 4px; }
+        .badge {
+            font-size: 0.7rem;
+            padding: 2px 10px;
+            border-radius: 20px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .badge-active { background: rgba(20, 241, 149, 0.15); color: var(--green); }
+        .badge-inactive { background: rgba(255, 82, 82, 0.15); color: var(--red); }
+        .badge-version { background: rgba(0, 194, 255, 0.15); color: var(--blue); }
+        .badge-registry { background: rgba(153, 69, 255, 0.15); color: var(--purple); }
+        .badge-not-registered { background: rgba(255, 165, 0, 0.15); color: #ffa500; }
+        .mono { font-family: var(--mono); font-size: 0.8rem; }
+        .agent-desc { font-size: 0.85rem; color: var(--text-dim); margin-top: 4px; }
+        .copy-btn {
+            background: none; border: none; color: var(--text-dim);
+            cursor: pointer; font-size: 0.75rem; padding: 2px 4px;
+        }
+        .copy-btn:hover { color: var(--text); }
+
+        /* ── Registry Info Row ── */
+        .registry-row {
+            margin-top: 12px;
+            padding-top: 12px;
+            border-top: 1px solid rgba(255,255,255,0.06);
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 18px;
+            font-size: 0.82rem;
+            color: var(--text-dim);
+        }
+        .registry-row span { display: flex; align-items: center; gap: 4px; }
+        .registry-name { color: var(--text); font-weight: 700; font-size: 0.95rem; }
+
+        /* ── Declared vs Real Comparison ── */
+        .comparison-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 640px) { .comparison-grid { grid-template-columns: 1fr; } }
+        .comparison-col h4 {
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .comparison-col h4 .dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .dot-declared { background: var(--purple); }
+        .dot-real { background: var(--green); }
+        .cap-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+        .cap-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.82rem;
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.04);
+        }
+        .cap-item.match { border-color: rgba(20, 241, 149, 0.2); }
+        .cap-item.mismatch { border-color: rgba(255, 165, 0, 0.3); background: rgba(255, 165, 0, 0.05); }
+        .cap-item.missing { border-color: rgba(255, 82, 82, 0.2); background: rgba(255, 82, 82, 0.04); }
+        .cap-item .cap-icon { font-size: 0.9rem; flex-shrink: 0; }
+        .cap-item .cap-label { flex: 1; }
+        .cap-item .cap-tag {
+            font-size: 0.65rem;
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+        .tag-verified { background: rgba(20,241,149,0.15); color: var(--green); }
+        .tag-undeclared { background: rgba(255,165,0,0.15); color: #ffa500; }
+        .tag-not-found { background: rgba(255,82,82,0.15); color: var(--red); }
+        .comparison-summary {
+            margin-top: 16px;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 0.82rem;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .summary-good { background: rgba(20,241,149,0.08); border: 1px solid rgba(20,241,149,0.2); color: var(--green); }
+        .summary-warn { background: rgba(255,165,0,0.08); border: 1px solid rgba(255,165,0,0.2); color: #ffa500; }
+        .summary-icon { font-size: 1.2rem; }
+
+        /* ── Charts ── */
+        .chart-container { position: relative; width: 100%; height: 280px; }
+        .chart-filters {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }
+        .chip {
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            border: 1px solid var(--card-border);
+            background: transparent;
+            color: var(--text-dim);
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .chip.active { background: rgba(153, 69, 255, 0.2); color: var(--purple); border-color: var(--purple); }
+        .chip:hover { border-color: var(--purple); color: var(--text); }
+
+        /* ── Protocol Bars ── */
+        .protocol-list { display: flex; flex-direction: column; gap: 12px; }
+        .protocol-row {
+            display: grid;
+            grid-template-columns: 180px 1fr 50px;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.82rem;
+        }
+        .protocol-name {
+            font-family: var(--mono);
+            font-size: 0.75rem;
+            color: var(--text-dim);
+            text-align: right;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .protocol-bar-bg {
+            height: 24px;
+            background: rgba(0, 194, 255, 0.08);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        .protocol-bar {
+            height: 100%;
+            background: linear-gradient(90deg, var(--blue), rgba(0, 194, 255, 0.4));
+            border-radius: 6px;
+            transition: width 0.6s ease;
+        }
+        .protocol-count { font-weight: 700; color: var(--blue); text-align: right; font-size: 0.8rem; }
+
+        /* ── Behavioral Cards ── */
+        .behavior-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 16px;
+        }
+        .behavior-card {
+            background: var(--card);
+            border: 1px solid var(--card-border);
+            border-radius: var(--radius);
+            padding: 20px;
+        }
+        .behavior-card .label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-dim);
+            margin-bottom: 8px;
+        }
+        .behavior-card .value {
+            font-size: 1.3rem;
+            font-weight: 800;
+        }
+        .behavior-card .sub { font-size: 0.78rem; color: var(--text-dim); margin-top: 4px; }
+        .color-green { color: var(--green); }
+        .color-blue { color: var(--blue); }
+        .color-purple { color: var(--purple); }
+        .color-red { color: var(--red); }
+
+        /* ── Agent State Badge ── */
+        .agent-state {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+        }
+        .state-cron     { background: rgba(255,165,0,0.15); color: #ffa500; border: 1px solid rgba(255,165,0,0.3); }
+        .state-reactive { background: rgba(20,241,149,0.15); color: var(--green); border: 1px solid rgba(20,241,149,0.3); }
+        .state-dormant  { background: rgba(136,136,136,0.15); color: #999; border: 1px solid rgba(136,136,136,0.3); }
+        .state-highfreq { background: rgba(255,82,82,0.15); color: var(--red); border: 1px solid rgba(255,82,82,0.3); }
+        .state-dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            animation: pulse-dot 2s ease-in-out infinite;
+        }
+        .state-cron .state-dot     { background: #ffa500; }
+        .state-reactive .state-dot { background: var(--green); }
+        .state-dormant .state-dot  { background: #999; animation: none; }
+        .state-highfreq .state-dot { background: var(--red); }
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+
+        /* ── Hourly Heatmap ── */
+        .heatmap-section { margin-top: 20px; }
+        .heatmap-title {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-dim);
+            margin-bottom: 10px;
+        }
+        .heatmap-grid {
+            display: grid;
+            grid-template-columns: repeat(24, 1fr);
+            gap: 3px;
+        }
+        .heatmap-cell {
+            aspect-ratio: 1;
+            border-radius: 4px;
+            position: relative;
+            min-height: 28px;
+            transition: transform 0.15s;
+            cursor: default;
+        }
+        .heatmap-cell:hover { transform: scale(1.2); z-index: 2; }
+        .heatmap-cell .hm-tooltip {
+            display: none;
+            position: absolute;
+            bottom: calc(100% + 6px);
+            left: 50%;
+            transform: translateX(-50%);
+            background: #1a1a2e;
+            border: 1px solid var(--card-border);
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-size: 0.7rem;
+            white-space: nowrap;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .heatmap-cell:hover .hm-tooltip { display: block; }
+        .heatmap-labels {
+            display: grid;
+            grid-template-columns: repeat(24, 1fr);
+            gap: 3px;
+            margin-top: 4px;
+        }
+        .heatmap-labels span {
+            text-align: center;
+            font-size: 0.55rem;
+            color: #555;
+            font-family: var(--mono);
+        }
+        @media (max-width: 640px) {
+            .heatmap-grid, .heatmap-labels { grid-template-columns: repeat(12, 1fr); }
+        }
+
+        /* ── Share Button ── */
+        .share-row {
+            display: flex;
+            justify-content: center;
+            margin-top: 24px;
+        }
+        .btn-share {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 24px;
+            background: #1a1a2e;
+            border: 1px solid var(--card-border);
+            border-radius: 8px;
+            color: var(--text);
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: border-color 0.2s, background 0.2s;
+            text-decoration: none;
+        }
+        .btn-share:hover { border-color: #1da1f2; background: rgba(29,161,242,0.08); text-decoration: none; }
+        .btn-share svg { flex-shrink: 0; }
+
+        /* ── Sister Tool Link ── */
+        .footer-sister {
+            margin-top: 10px;
+            font-size: 0.82rem;
+        }
+        .footer-sister a {
+            color: var(--blue);
+            font-weight: 600;
+        }
+        .footer-sister a:hover { color: var(--purple); }
+
+        /* ── Reputation ── */
+        .reputation-center { display: flex; flex-direction: column; align-items: center; gap: 32px; }
+        .score-ring {
+            position: relative;
+            width: 180px; height: 180px;
+        }
+        .score-ring svg { transform: rotate(-90deg); }
+        .score-ring .score-text {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        .score-ring .score-number { font-size: 2.8rem; font-weight: 900; }
+        .score-ring .score-label { font-size: 0.75rem; color: var(--text-dim); }
+
+        .factor-list { width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 14px; }
+        .factor-row .factor-head {
+            display: flex; justify-content: space-between;
+            font-size: 0.82rem; margin-bottom: 4px;
+        }
+        .factor-row .factor-bar-bg {
+            height: 8px;
+            background: rgba(255, 255, 255, 0.06);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        .factor-row .factor-bar {
+            height: 100%;
+            border-radius: 4px;
+            transition: width 0.6s ease;
+        }
+
+        /* ── Footer ── */
+        .footer {
+            border-top: 1px solid var(--card-border);
+            padding: 24px 0;
+            text-align: center;
+            font-size: 0.75rem;
+            color: #555;
+            margin-top: 64px;
+        }
+        .footer a { color: #666; }
+        .footer a:hover { color: var(--purple); }
+
+        /* ── Responsive ── */
+        @media (max-width: 768px) {
+            .container { padding: 0 14px; }
+            .hero { padding: 40px 0 32px; }
+            .hero h1 { font-size: 1.6rem; }
+            .hero p { font-size: 0.85rem; }
+            .section { margin-bottom: 32px; }
+            .comparison-grid { grid-template-columns: 1fr; }
+            .behavior-grid { grid-template-columns: 1fr 1fr; }
+            .navbar-right { display: none; }
+        }
+        @media (max-width: 480px) {
+            .hero h1 { font-size: 1.3rem; }
+            .search-input { padding: 14px 100px 14px 14px; font-size: 0.7rem; }
+            .btn-analyze { padding: 0 12px; font-size: 0.72rem; gap: 4px; }
+            .btn-analyze svg { width: 14px; height: 14px; }
+            .identity-grid { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+            .agent-avatar { width: 60px; height: 60px; font-size: 28px; }
+            .agent-name { font-size: 1.1rem; }
+            .meta-row { justify-content: center; }
+            .registry-row { justify-content: center; text-align: center; }
+            .protocol-row { grid-template-columns: 90px 1fr 36px; gap: 8px; }
+            .protocol-name { font-size: 0.6rem; }
+            .behavior-grid { grid-template-columns: 1fr; }
+            .behavior-card { padding: 14px; }
+            .behavior-card .value { font-size: 1.1rem; }
+            .heatmap-grid, .heatmap-labels { grid-template-columns: repeat(12, 1fr); }
+            .heatmap-cell { min-height: 22px; }
+            .section-title { font-size: 1.05rem; }
+            .card { padding: 16px; }
+            .score-ring { width: 140px; height: 140px; }
+            .score-ring svg { width: 140px; height: 140px; }
+            .score-ring .score-number { font-size: 2.2rem; }
+            .cap-item { padding: 6px 10px; font-size: 0.75rem; }
+            .agent-state { font-size: 0.65rem; padding: 3px 10px; }
+        }
+    </style>
+</head>
+<body>
+
+<!-- ── Navbar ── -->
+<nav class="navbar">
+    <div class="container">
+        <div class="navbar-brand">
+            <div class="navbar-logo">&#x26A1;</div>
+            <span>Solana Agent Forensics</span>
+            <span class="badge-protocol">ERC-8004</span>
+        </div>
+        <div class="navbar-right">by QuantuLabs / Quantu AI</div>
+    </div>
+</nav>
+
+<!-- ── Hero ── -->
+<section class="hero">
+    <div class="container">
+        <h1>Investigate Any AI Agent on Solana</h1>
+        <p>Public forensic analysis powered by the Solana Agent Registry. Zero API keys required.</p>
+
+        <div class="search-box">
+            <input
+                type="text"
+                class="search-input"
+                id="addressInput"
+                placeholder="vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg"
+                spellcheck="false"
+            />
+            <button class="btn-analyze" id="btnAnalyze" onclick="analyze()">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                Analyze
+            </button>
+        </div>
+
+        <div class="advanced-toggle" onclick="toggleAdvanced()">
+            <span class="arrow" id="advArrow">&#9654;</span> Advanced Options
+        </div>
+        <div class="advanced-panel" id="advPanel">
+            <div class="helius-input">
+                <input type="text" id="heliusKey" placeholder="Helius API Key (optional — enhances data)" spellcheck="false" />
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ── Loading ── -->
+<div class="loading-overlay" id="loading">
+    <div class="spinner"></div>
+    <p>Querying Solana mainnet&hellip;</p>
+</div>
+
+<!-- ── Error ── -->
+<div class="error-msg" id="errorMsg"></div>
+
+<!-- ── Results ── -->
+<div id="results">
+    <div class="container">
+
+        <!-- Agent Identity -->
+        <div class="section">
+            <div class="section-title">Agent Identity</div>
+            <div class="card">
+                <div class="identity-grid">
+                    <div class="agent-avatar" id="agentAvatar">&#x1F916;</div>
+                    <div class="identity-meta">
+                        <div>
+                            <span class="agent-name" id="agentName">—</span>
+                            <span class="badge badge-version" id="agentVersion" style="margin-left:8px">—</span>
+                            <span class="badge badge-active" id="agentStatus" style="margin-left:6px">—</span>
+                        </div>
+                        <div class="meta-row">
+                            <span>Creator: <code class="mono" id="agentCreator">—</code>
+                                <button class="copy-btn" onclick="copyText('agentCreator')" title="Copy">&#x1F4CB;</button>
+                            </span>
+                            <span>Registered: <span id="agentDate">—</span></span>
+                        </div>
+                        <div class="agent-desc" id="agentDesc">—</div>
+                        <div class="registry-row" id="registryRow" style="display:none"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Declared vs Real Comparison -->
+        <div class="section" id="comparisonSection" style="display:none">
+            <div class="section-title">Declared vs Real Capabilities</div>
+            <div class="card">
+                <div class="comparison-grid" id="comparisonGrid"></div>
+                <div id="comparisonSummary"></div>
+            </div>
+        </div>
+
+        <!-- Transaction Timeline -->
+        <div class="section">
+            <div class="section-title">Transaction Timeline</div>
+            <div class="card">
+                <div class="chart-filters">
+                    <button class="chip active" data-filter="all">All</button>
+                    <button class="chip" data-filter="transfers">Transfers</button>
+                    <button class="chip" data-filter="programs">Program Calls</button>
+                </div>
+                <div class="chart-container">
+                    <canvas id="timelineChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Protocol Interaction Map -->
+        <div class="section">
+            <div class="section-title">Protocol Interaction Map</div>
+            <div class="card">
+                <div class="protocol-list" id="protocolList"></div>
+            </div>
+        </div>
+
+        <!-- Behavioral Analysis -->
+        <div class="section">
+            <div class="section-title">Behavioral Analysis</div>
+            <div id="agentStateContainer" style="margin-bottom:16px"></div>
+            <div class="behavior-grid" id="behaviorGrid"></div>
+            <div class="card heatmap-section" id="heatmapCard">
+                <div class="heatmap-title">Hourly Activity Heatmap (UTC)</div>
+                <div class="heatmap-grid" id="heatmapGrid"></div>
+                <div class="heatmap-labels" id="heatmapLabels"></div>
+            </div>
+            <div class="share-row" id="shareRow"></div>
+        </div>
+
+        <!-- Reputation Score -->
+        <div class="section">
+            <div class="section-title">Agent Reputation Score</div>
+            <div class="card">
+                <div class="reputation-center">
+                    <div class="score-ring">
+                        <svg width="180" height="180" viewBox="0 0 180 180">
+                            <circle cx="90" cy="90" r="78" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="12"/>
+                            <circle cx="90" cy="90" r="78" fill="none" stroke="url(#scoreGrad)" stroke-width="12"
+                                    stroke-dasharray="490" stroke-dashoffset="490" stroke-linecap="round" id="scoreArc"/>
+                            <defs>
+                                <linearGradient id="scoreGrad" x1="0" y1="0" x2="1" y2="1">
+                                    <stop offset="0%" stop-color="var(--red)"/>
+                                    <stop offset="50%" stop-color="#f0c040"/>
+                                    <stop offset="100%" stop-color="var(--green)"/>
+                                </linearGradient>
+                            </defs>
+                        </svg>
+                        <div class="score-text">
+                            <div class="score-number" id="scoreNumber">—</div>
+                            <div class="score-label">/ 100</div>
+                        </div>
+                    </div>
+                    <div class="factor-list" id="factorList"></div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<!-- ── Footer ── -->
+<footer class="footer">
+    <div class="container">
+        Powered by Solana Public RPC &middot;
+        <a href="https://quantulabs.ai" target="_blank" rel="noopener">QuantuLabs</a> &middot;
+        Data sourced on-chain — accuracy not guaranteed.
+        <div class="footer-sister">
+            &#x2693; <a href="https://alex-lamport.github.io/sail-forensics" target="_blank" rel="noopener">Sail Money Forensics</a> — Sister forensic tool
+        </div>
+    </div>
+</footer>
+
+<script>
+/* ═══════════════════════════════════════════
+   Solana Agent Forensics — Data Engine v2
+   ═══════════════════════════════════════════ */
+
+const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com';
+let timelineChart = null;
+let currentProfile = null;
+
+/* ── Known Solana Program Labels ── */
+const KNOWN_PROGRAMS = {
+    '11111111111111111111111111111111':               'System Program',
+    'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA':  'Token Program',
+    'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb':  'Token-2022',
+    'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL': 'Assoc. Token Program',
+    'ComputeBudget111111111111111111111111111111':    'Compute Budget',
+    'Vote111111111111111111111111111111111111111':    'Vote Program',
+    'Stake11111111111111111111111111111111111111':    'Stake Program',
+    'JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB':  'Jupiter v6',
+    'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4':  'Jupiter v4',
+    'whirLbMiicVdio4qvUfM5KAg6Ctl8yt6yFf2a6OB3kk':  'Orca Whirlpools',
+    'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc':  'Orca Whirlpools',
+    'LendZqTs7gn5CTSJU1jsFLN8uWeTDdyaLsNe4cIjBRc':  'Kamino Lend',
+    'MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD':   'Marginfi',
+    '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': 'Raydium AMM',
+    'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr':  'Memo Program',
+    'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s':   'Metaplex Metadata',
+    'So1endDq2YkqhipRh3WViPa8hFMedystbcYMGGrSZLg':   'Solend',
+    'DjVE6JNiYqPL2QXyCUUh8rNjHrbz9hXHNYt99MQ59qw1':  'Orca Legacy',
+    'PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY':   'Phoenix DEX',
+    'srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX':    'Serum v3',
+};
+
+/* ── UI Helpers ── */
+function toggleAdvanced() {
+    document.getElementById('advPanel').classList.toggle('open');
+    document.getElementById('advArrow').classList.toggle('open');
+}
+
+function copyText(id) {
+    navigator.clipboard.writeText(document.getElementById(id).textContent).catch(() => {});
+}
+
+function show(id) { document.getElementById(id).classList.add('visible'); }
+function hide(id) { document.getElementById(id).classList.remove('visible'); }
+
+function showError(msg) {
+    document.getElementById('errorMsg').textContent = msg;
+    show('errorMsg');
+}
+
+function truncateAddr(addr) {
+    if (!addr || addr.length < 12) return addr || '—';
+    return addr.slice(0, 6) + '...' + addr.slice(-4);
+}
+
+function setLoadingStatus(msg) {
+    document.querySelector('.loading-overlay p').textContent = msg;
+}
+
+/* ── RPC endpoint resolution ── */
+function getRpcUrl() {
+    const heliusKey = document.getElementById('heliusKey').value.trim();
+    if (heliusKey) return `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
+    return DEFAULT_RPC;
+}
+
+/* ── Solana JSON-RPC call with retry ── */
+let rpcIdCounter = 0;
+async function rpc(method, params = []) {
+    const url = getRpcUrl();
+    const id = ++rpcIdCounter;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+            });
+            if (res.status === 429) {
+                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                continue;
+            }
+            const json = await res.json();
+            if (json.error) throw new Error(json.error.message);
+            return json.result;
+        } catch (err) {
+            if (attempt === 2) throw err;
+            await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+        }
+    }
+}
+
+/* ═══════════════════════════════════════════
+   Data Fetching Engine
+   ═══════════════════════════════════════════ */
+
+/** Fetch all signatures (up to limit) */
+async function fetchSignatures(address, limit = 100) {
+    return await rpc('getSignaturesForAddress', [address, { limit }]);
+}
+
+/** Fetch account info */
+async function fetchAccountInfo(address) {
+    return await rpc('getAccountInfo', [address, { encoding: 'jsonParsed' }]);
+}
+
+/** Fetch transactions in batches with rate-limit awareness */
+async function fetchTransactions(sigs) {
+    const results = [];
+    const batchSize = getRpcUrl().includes('helius') ? 20 : 8;
+    const delayMs = getRpcUrl().includes('helius') ? 50 : 300;
+
+    for (let i = 0; i < sigs.length; i += batchSize) {
+        setLoadingStatus(`Fetching transactions ${i + 1}–${Math.min(i + batchSize, sigs.length)} of ${sigs.length}...`);
+        const batch = sigs.slice(i, i + batchSize);
+        const promises = batch.map(sig =>
+            rpc('getTransaction', [sig, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }])
+                .catch(() => null)
+        );
+        const chunk = await Promise.all(promises);
+        results.push(...chunk);
+        if (i + batchSize < sigs.length) await new Promise(r => setTimeout(r, delayMs));
+    }
+    return results.filter(Boolean);
+}
+
+/* ═══════════════════════════════════════════
+   Transaction Parser
+   ═══════════════════════════════════════════ */
+
+/** Parse a single transaction into a structured record */
+function parseTx(tx, targetAddress) {
+    if (!tx || !tx.transaction) return null;
+
+    const msg = tx.transaction.message;
+    const meta = tx.meta || {};
+    const instructions = msg.instructions || [];
+    const innerIxs = meta.innerInstructions || [];
+    const allIxs = [...instructions];
+    for (const inner of innerIxs) {
+        allIxs.push(...(inner.instructions || []));
+    }
+
+    // ── Program IDs (deduplicated per-tx for protocol map) ──
+    const programIds = new Set();
+    for (const ix of allIxs) {
+        if (ix.programId) programIds.add(ix.programId);
+    }
+
+    // ── SOL transfers ──
+    let solTransferred = 0;
+    const preBalances = meta.preBalances || [];
+    const postBalances = meta.postBalances || [];
+    const accountKeys = msg.accountKeys || [];
+
+    // Find target address index to compute net SOL flow
+    const targetIdx = accountKeys.findIndex(k => {
+        const pubkey = typeof k === 'string' ? k : (k.pubkey || '');
+        return pubkey === targetAddress;
+    });
+    if (targetIdx >= 0 && preBalances[targetIdx] !== undefined) {
+        const diff = Math.abs(postBalances[targetIdx] - preBalances[targetIdx]);
+        solTransferred = diff / 1e9; // lamports to SOL
+    }
+
+    // ── SPL Token transfers ──
+    const splTransfers = [];
+    for (const ix of allIxs) {
+        const parsed = ix.parsed;
+        if (!parsed) continue;
+        const pType = parsed.type;
+        const info = parsed.info || {};
+
+        if (pType === 'transfer' && ix.programId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') {
+            splTransfers.push({
+                type: 'transfer',
+                amount: info.amount || '0',
+                source: info.source || '',
+                destination: info.destination || '',
+                mint: null, // not available in basic transfer
+            });
+        } else if (pType === 'transferChecked' && (
+            ix.programId === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' ||
+            ix.programId === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+        )) {
+            splTransfers.push({
+                type: 'transferChecked',
+                amount: info.tokenAmount?.amount || '0',
+                decimals: info.tokenAmount?.decimals || 0,
+                uiAmount: info.tokenAmount?.uiAmount || 0,
+                mint: info.mint || null,
+                source: info.source || '',
+                destination: info.destination || '',
+            });
+        }
+    }
+
+    // ── Classify transaction type ──
+    let txType = 'other';
+    const topLevelPrograms = instructions.map(ix => ix.programId);
+    if (solTransferred > 0 && topLevelPrograms.includes('11111111111111111111111111111111') && instructions.length <= 2) {
+        txType = 'sol_transfer';
+    } else if (splTransfers.length > 0 && instructions.length <= 3) {
+        txType = 'spl_transfer';
+    } else if (instructions.length > 0) {
+        txType = 'program_call';
+    }
+
+    return {
+        signature: tx.transaction.signatures?.[0] || '',
+        blockTime: tx.blockTime || null,
+        slot: tx.slot || 0,
+        success: meta.err === null,
+        fee: (meta.fee || 0) / 1e9,
+        programIds: [...programIds],
+        solTransferred,
+        splTransfers,
+        txType,
+    };
+}
+
+/* ═══════════════════════════════════════════
+   computeAgentProfile(transactions)
+   ═══════════════════════════════════════════ */
+
+function computeAgentProfile(parsedTxs) {
+    const totalTxCount = parsedTxs.length;
+    const successful = parsedTxs.filter(t => t.success);
+    const failed = parsedTxs.filter(t => !t.success);
+
+    // ── Time range ──
+    const timestamps = parsedTxs.map(t => t.blockTime).filter(Boolean).sort((a, b) => a - b);
+    const firstSeen = timestamps.length > 0 ? new Date(timestamps[0] * 1000) : null;
+    const lastSeen = timestamps.length > 0 ? new Date(timestamps[timestamps.length - 1] * 1000) : null;
+
+    // ── Protocols used (count per program, using labels) ──
+    const protocolCounts = {};
+    const protocolCountsRaw = {}; // raw program ID → count
+    for (const tx of parsedTxs) {
+        for (const pid of tx.programIds) {
+            protocolCountsRaw[pid] = (protocolCountsRaw[pid] || 0) + 1;
+            const label = KNOWN_PROGRAMS[pid] || pid;
+            protocolCounts[label] = (protocolCounts[label] || 0) + 1;
+        }
+    }
+    const protocolsUsed = Object.entries(protocolCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, count]) => ({ name, count }));
+
+    // ── Top protocol (excluding Compute Budget & System) ──
+    const excludeFromTop = new Set(['Compute Budget', 'System Program']);
+    const topProtocol = protocolsUsed.find(p => !excludeFromTop.has(p.name)) || protocolsUsed[0] || { name: '—', count: 0 };
+
+    // ── Average transactions per day ──
+    let avgTxPerDay = 0;
+    if (firstSeen && lastSeen) {
+        const daySpan = Math.max(1, (lastSeen - firstSeen) / (1000 * 60 * 60 * 24));
+        avgTxPerDay = totalTxCount / daySpan;
+    }
+
+    // ── Hourly distribution ──
+    const hourlyDistribution = new Array(24).fill(0);
+    for (const tx of parsedTxs) {
+        if (tx.blockTime) {
+            const hour = new Date(tx.blockTime * 1000).getUTCHours();
+            hourlyDistribution[hour]++;
+        }
+    }
+    const peakHour = hourlyDistribution.indexOf(Math.max(...hourlyDistribution));
+
+    // ── Daily distribution (for timeline chart) ──
+    const dailyMap = {};
+    for (const tx of parsedTxs) {
+        if (tx.blockTime) {
+            const day = new Date(tx.blockTime * 1000).toISOString().slice(0, 10);
+            if (!dailyMap[day]) dailyMap[day] = { all: 0, sol_transfer: 0, spl_transfer: 0, program_call: 0, other: 0 };
+            dailyMap[day].all++;
+            dailyMap[day][tx.txType]++;
+        }
+    }
+
+    // ── Cron pattern detection (coefficient of variation of gaps) ──
+    let isCronPattern = false;
+    let gapCV = Infinity;
+    if (timestamps.length >= 3) {
+        const gaps = [];
+        for (let i = 1; i < timestamps.length; i++) gaps.push(timestamps[i] - timestamps[i - 1]);
+        const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+        const variance = gaps.reduce((s, g) => s + (g - mean) ** 2, 0) / gaps.length;
+        gapCV = Math.sqrt(variance) / (mean || 1);
+        isCronPattern = gapCV < 0.5;
+    }
+
+    // ── Volume ──
+    const totalVolumeSol = parsedTxs.reduce((sum, tx) => sum + tx.solTransferred, 0);
+    const totalFeesSol = parsedTxs.reduce((sum, tx) => sum + tx.fee, 0);
+
+    // ── Transaction type breakdown ──
+    const txTypeBreakdown = { sol_transfer: 0, spl_transfer: 0, program_call: 0, other: 0 };
+    for (const tx of parsedTxs) txTypeBreakdown[tx.txType]++;
+
+    // ── SPL token summary ──
+    const splMints = new Set();
+    let totalSplTransfers = 0;
+    for (const tx of parsedTxs) {
+        for (const spl of tx.splTransfers) {
+            totalSplTransfers++;
+            if (spl.mint) splMints.add(spl.mint);
+        }
+    }
+
+    // ── Average gap ──
+    let avgGapSec = 0;
+    if (timestamps.length > 1) {
+        const totalSpan = timestamps[timestamps.length - 1] - timestamps[0];
+        avgGapSec = totalSpan / (timestamps.length - 1);
+    }
+
+    return {
+        totalTxCount,
+        successCount: successful.length,
+        failCount: failed.length,
+        firstSeen,
+        lastSeen,
+        protocolsUsed,
+        protocolCounts,
+        topProtocol,
+        avgTxPerDay,
+        hourlyDistribution,
+        peakHour,
+        dailyMap,
+        isCronPattern,
+        gapCV,
+        avgGapSec,
+        totalVolumeSol,
+        totalFeesSol,
+        txTypeBreakdown,
+        totalSplTransfers,
+        uniqueSplMints: splMints.size,
+    };
+}
+
+/* ═══════════════════════════════════════════
+   Reputation Score Calculator
+   ═══════════════════════════════════════════ */
+
+function computeReputation(profile) {
+    const { totalTxCount, successCount, failCount, gapCV, protocolsUsed, isCronPattern } = profile;
+
+    const reliability = totalTxCount > 0 ? Math.round((successCount / totalTxCount) * 100) : 0;
+    const consistency = gapCV === Infinity ? 50 : Math.round(Math.max(0, Math.min(100, 100 - gapCV * 50)));
+    const transparency = Math.min(95, 55 + protocolsUsed.length * 4);
+    const communityTrust = Math.min(100, Math.round(25 + totalTxCount * 0.6 + (isCronPattern ? 10 : 0)));
+
+    const overall = Math.round(
+        reliability * 0.35 +
+        consistency * 0.25 +
+        transparency * 0.20 +
+        communityTrust * 0.20
+    );
+
+    return { overall, reliability, consistency, transparency, communityTrust };
+}
+
+/* ═══════════════════════════════════════════
+   ERC-8004 Registry GraphQL Lookup
+   ═══════════════════════════════════════════ */
+
+const REGISTRY_GQL = 'https://8004.qnt.sh/v2/graphql';
+
+async function fetchRegistryAgent(ownerAddress) {
+    const query = `
+        query AgentByOwner($owner: String!) {
+            agents(where: { owner: $owner }) {
+                id
+                name
+                description
+                createdAt
+                capabilities
+                collection {
+                    name
+                }
+                reputation {
+                    averageScore
+                    totalFeedbacks
+                }
+            }
+        }
+    `;
+    try {
+        const res = await fetch(REGISTRY_GQL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, variables: { owner: ownerAddress } }),
+        });
+        if (!res.ok) return null;
+        const json = await res.json();
+        if (json.errors || !json.data) return null;
+        const agents = json.data.agents;
+        if (!agents || agents.length === 0) return null;
+        return agents[0]; // Return first matching agent
+    } catch (e) {
+        console.warn('Registry lookup failed:', e.message);
+        return null;
+    }
+}
+
+/** Map declared capabilities to known program labels for comparison */
+const CAPABILITY_TO_PROGRAMS = {
+    'swap':        ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Orca Legacy', 'Phoenix DEX', 'Serum v3'],
+    'trade':       ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Phoenix DEX', 'Serum v3'],
+    'dex':         ['Jupiter v6', 'Jupiter v4', 'Raydium AMM', 'Orca Whirlpools', 'Phoenix DEX', 'Serum v3'],
+    'lend':        ['Kamino Lend', 'Marginfi', 'Solend'],
+    'borrow':      ['Kamino Lend', 'Marginfi', 'Solend'],
+    'lending':     ['Kamino Lend', 'Marginfi', 'Solend'],
+    'stake':       ['Stake Program'],
+    'staking':     ['Stake Program'],
+    'transfer':    ['System Program', 'Token Program', 'Token-2022'],
+    'token':       ['Token Program', 'Token-2022', 'Assoc. Token Program'],
+    'nft':         ['Metaplex Metadata'],
+    'memo':        ['Memo Program'],
+    'governance':  ['Vote Program'],
+    'vote':        ['Vote Program'],
+};
+
+function buildComparison(registryAgent, profile) {
+    const declaredCaps = [];
+    const rawCaps = registryAgent.capabilities || [];
+
+    // Parse capabilities (may be strings or objects)
+    for (const cap of rawCaps) {
+        if (typeof cap === 'string') {
+            declaredCaps.push(cap.toLowerCase().trim());
+        } else if (cap && cap.name) {
+            declaredCaps.push(cap.name.toLowerCase().trim());
+        }
+    }
+
+    // Also try to extract from description
+    const desc = (registryAgent.description || '').toLowerCase();
+    for (const keyword of Object.keys(CAPABILITY_TO_PROGRAMS)) {
+        if (desc.includes(keyword) && !declaredCaps.includes(keyword)) {
+            declaredCaps.push(keyword);
+        }
+    }
+
+    const realPrograms = new Set(
+        profile.protocolsUsed
+            .filter(p => p.name !== 'Compute Budget')
+            .map(p => p.name)
+    );
+
+    // Map declared capabilities to expected programs
+    const declaredItems = [];
+    const matchedRealPrograms = new Set();
+
+    for (const cap of declaredCaps) {
+        const expectedPrograms = CAPABILITY_TO_PROGRAMS[cap] || [];
+        const foundMatches = expectedPrograms.filter(p => realPrograms.has(p));
+
+        if (foundMatches.length > 0) {
+            declaredItems.push({ name: cap, status: 'match', detail: foundMatches.join(', ') });
+            foundMatches.forEach(p => matchedRealPrograms.add(p));
+        } else if (expectedPrograms.length > 0) {
+            declaredItems.push({ name: cap, status: 'not_found', detail: `Expected: ${expectedPrograms.slice(0, 3).join(', ')}` });
+        } else {
+            declaredItems.push({ name: cap, status: 'match', detail: 'Custom capability' });
+        }
+    }
+
+    // Find undeclared real programs
+    const undeclaredPrograms = [];
+    const skipForUndeclared = new Set(['System Program', 'Assoc. Token Program', 'Compute Budget']);
+    for (const prog of realPrograms) {
+        if (!matchedRealPrograms.has(prog) && !skipForUndeclared.has(prog)) {
+            undeclaredPrograms.push(prog);
+        }
+    }
+
+    return { declaredItems, undeclaredPrograms, declaredCaps, realPrograms: [...realPrograms] };
+}
+
+/* ═══════════════════════════════════════════
+   Main Analyze Entry Point
+   ═══════════════════════════════════════════ */
+
+async function analyze() {
+    const address = document.getElementById('addressInput').value.trim();
+    if (!address) { showError('Please enter a wallet address.'); return; }
+
+    const btn = document.getElementById('btnAnalyze');
+    hide('results');
+    hide('errorMsg');
+    show('loading');
+    btn.disabled = true;
+
+    try {
+        // Step 1: Fetch account info + signatures + registry in parallel
+        setLoadingStatus('Querying Solana mainnet + Agent Registry...');
+        const [accountInfo, signatures, registryAgent] = await Promise.all([
+            fetchAccountInfo(address),
+            fetchSignatures(address, 100),
+            fetchRegistryAgent(address),
+        ]);
+
+        if (!accountInfo && (!signatures || signatures.length === 0)) {
+            throw new Error('Address not found or has no activity on Solana mainnet.');
+        }
+
+        const sigList = (signatures || []).map(s => s.signature);
+
+        // Step 2: Fetch full transaction details
+        setLoadingStatus(`Fetching ${sigList.length} transactions...`);
+        const rawTxs = await fetchTransactions(sigList);
+
+        // Step 3: Parse each transaction
+        setLoadingStatus('Parsing transaction data...');
+        const parsedTxs = rawTxs.map(tx => parseTx(tx, address)).filter(Boolean);
+
+        // Step 4: Compute agent profile
+        setLoadingStatus('Computing agent profile...');
+        const profile = computeAgentProfile(parsedTxs);
+        const reputation = computeReputation(profile);
+
+        // Attach extra context
+        profile.address = address;
+        profile.ownerProgram = accountInfo?.value?.owner || '—';
+        profile.lamports = accountInfo?.value?.lamports || 0;
+        profile.reputation = reputation;
+        profile.registryAgent = registryAgent;
+
+        currentProfile = profile;
+
+        // Step 5: Render all sections
+        renderIdentity(profile);
+        renderRegistryInfo(profile);
+        renderComparison(profile);
+        renderTimeline(profile);
+        renderProtocols(profile);
+        renderBehavior(profile);
+        renderReputation(profile);
+
+        hide('loading');
+        show('results');
+
+    } catch (err) {
+        hide('loading');
+        showError('Error: ' + err.message);
+        console.error(err);
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+/* ═══════════════════════════════════════════
+   Renderers
+   ═══════════════════════════════════════════ */
+
+function renderIdentity(p) {
+    const reg = p.registryAgent;
+
+    // Use registry name if available, otherwise truncated address
+    document.getElementById('agentName').textContent = reg ? reg.name : truncateAddr(p.address);
+    document.getElementById('agentVersion').textContent = p.isCronPattern ? 'Automated' : 'Interactive';
+
+    const statusEl = document.getElementById('agentStatus');
+    const daysSinceLast = p.lastSeen ? (Date.now() - p.lastSeen) / (1000 * 60 * 60 * 24) : Infinity;
+    if (daysSinceLast < 7) {
+        statusEl.textContent = 'Active';
+        statusEl.className = 'badge badge-active';
+    } else {
+        statusEl.textContent = daysSinceLast < 30 ? 'Dormant' : 'Inactive';
+        statusEl.className = 'badge badge-inactive';
+    }
+
+    document.getElementById('agentCreator').textContent = p.ownerProgram;
+    document.getElementById('agentDate').textContent = p.firstSeen
+        ? p.firstSeen.toISOString().slice(0, 10) : '—';
+
+    const balanceSOL = (p.lamports / 1e9).toFixed(4);
+    const descParts = [
+        `${p.totalTxCount} transactions across ${p.protocolsUsed.length} programs.`,
+        `Success rate: ${(p.successCount / Math.max(1, p.totalTxCount) * 100).toFixed(1)}%.`,
+        `SOL volume: ${p.totalVolumeSol.toFixed(4)} SOL. Balance: ${balanceSOL} SOL.`,
+        `Top protocol: ${p.topProtocol.name} (${p.topProtocol.count} calls).`,
+    ];
+    if (p.totalSplTransfers > 0) {
+        descParts.push(`${p.totalSplTransfers} SPL token transfers across ${p.uniqueSplMints} mint(s).`);
+    }
+    document.getElementById('agentDesc').textContent = descParts.join(' ');
+}
+
+function renderRegistryInfo(p) {
+    const row = document.getElementById('registryRow');
+    const reg = p.registryAgent;
+
+    if (!reg) {
+        row.style.display = 'flex';
+        row.innerHTML = `<span><span class="badge badge-not-registered">Not in Registry</span> This address is not registered in the ERC-8004 Agent Registry</span>`;
+        return;
+    }
+
+    const regDate = reg.createdAt ? new Date(reg.createdAt).toISOString().slice(0, 10) : '—';
+    const collection = reg.collection?.name || '—';
+    const avgScore = reg.reputation?.averageScore != null ? (reg.reputation.averageScore * 100).toFixed(0) : '—';
+    const feedbacks = reg.reputation?.totalFeedbacks ?? 0;
+    const desc = reg.description || '';
+
+    row.style.display = 'flex';
+    row.innerHTML = `
+        <span><span class="badge badge-registry">ERC-8004 Registered</span></span>
+        <span>Collection: <strong>${escapeHtml(collection)}</strong></span>
+        <span>Registered: <strong>${regDate}</strong></span>
+        <span>Registry Score: <strong style="color:var(--purple)">${avgScore}%</strong> (${feedbacks} feedbacks)</span>
+        ${desc ? `<span style="flex-basis:100%;margin-top:4px;color:var(--text)">${escapeHtml(desc)}</span>` : ''}
+    `;
+}
+
+function renderComparison(p) {
+    const section = document.getElementById('comparisonSection');
+    const grid = document.getElementById('comparisonGrid');
+    const summaryEl = document.getElementById('comparisonSummary');
+    const reg = p.registryAgent;
+
+    if (!reg) {
+        section.style.display = 'none';
+        return;
+    }
+
+    const comparison = buildComparison(reg, p);
+    section.style.display = 'block';
+
+    // Left column: declared capabilities
+    let declaredHtml = `<div class="comparison-col">
+        <h4><span class="dot dot-declared"></span> Declared in Registry</h4>
+        <ul class="cap-list">`;
+
+    if (comparison.declaredItems.length === 0) {
+        declaredHtml += `<li class="cap-item" style="color:var(--text-dim)">No capabilities declared</li>`;
+    } else {
+        for (const item of comparison.declaredItems) {
+            const icon = item.status === 'match' ? '&#x2705;' : '&#x26A0;&#xFE0F;';
+            const cls = item.status === 'match' ? 'match' : 'missing';
+            const tag = item.status === 'match'
+                ? '<span class="cap-tag tag-verified">Verified</span>'
+                : '<span class="cap-tag tag-not-found">Not Found On-Chain</span>';
+            declaredHtml += `
+                <li class="cap-item ${cls}">
+                    <span class="cap-icon">${icon}</span>
+                    <span class="cap-label"><strong>${escapeHtml(item.name)}</strong><br><span style="font-size:0.72rem;color:var(--text-dim)">${escapeHtml(item.detail)}</span></span>
+                    ${tag}
+                </li>`;
+        }
+    }
+    declaredHtml += `</ul></div>`;
+
+    // Right column: real on-chain programs
+    let realHtml = `<div class="comparison-col">
+        <h4><span class="dot dot-real"></span> Found On-Chain</h4>
+        <ul class="cap-list">`;
+
+    const realProgs = p.protocolsUsed.filter(x => x.name !== 'Compute Budget');
+    if (realProgs.length === 0) {
+        realHtml += `<li class="cap-item" style="color:var(--text-dim)">No program interactions found</li>`;
+    } else {
+        const matchedSet = new Set();
+        for (const item of comparison.declaredItems) {
+            if (item.status === 'match') {
+                const progs = CAPABILITY_TO_PROGRAMS[item.name] || [];
+                progs.forEach(p => matchedSet.add(p));
+            }
+        }
+
+        for (const prog of realProgs.slice(0, 12)) {
+            const isDeclared = matchedSet.has(prog.name);
+            const isUndeclared = comparison.undeclaredPrograms.includes(prog.name);
+            let icon, cls, tag;
+            if (isDeclared) {
+                icon = '&#x2705;'; cls = 'match'; tag = '<span class="cap-tag tag-verified">Declared</span>';
+            } else if (isUndeclared) {
+                icon = '&#x26A0;&#xFE0F;'; cls = 'mismatch'; tag = '<span class="cap-tag tag-undeclared">Undeclared</span>';
+            } else {
+                icon = '&#x2796;'; cls = ''; tag = '';
+            }
+            realHtml += `
+                <li class="cap-item ${cls}">
+                    <span class="cap-icon">${icon}</span>
+                    <span class="cap-label">${escapeHtml(prog.name)}<br><span style="font-size:0.72rem;color:var(--text-dim)">${prog.count} interactions</span></span>
+                    ${tag}
+                </li>`;
+        }
+    }
+    realHtml += `</ul></div>`;
+
+    grid.innerHTML = declaredHtml + realHtml;
+
+    // Summary
+    const mismatches = comparison.declaredItems.filter(i => i.status === 'not_found').length;
+    const undeclared = comparison.undeclaredPrograms.length;
+
+    if (mismatches === 0 && undeclared === 0) {
+        summaryEl.innerHTML = `<div class="comparison-summary summary-good">
+            <span class="summary-icon">&#x2705;</span>
+            All declared capabilities verified on-chain. No undeclared program usage detected.
+        </div>`;
+    } else {
+        const parts = [];
+        if (mismatches > 0) parts.push(`${mismatches} declared capability(ies) not found on-chain`);
+        if (undeclared > 0) parts.push(`${undeclared} undeclared program(s) used on-chain`);
+        summaryEl.innerHTML = `<div class="comparison-summary summary-warn">
+            <span class="summary-icon">&#x26A0;&#xFE0F;</span>
+            ${parts.join('. ')}. Review agent transparency.
+        </div>`;
+    }
+}
+
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+}
+
+function renderTimeline(p) {
+    const ctx = document.getElementById('timelineChart').getContext('2d');
+    const days = Object.keys(p.dailyMap).sort();
+
+    const allCounts = days.map(d => p.dailyMap[d].all);
+    const transferCounts = days.map(d => (p.dailyMap[d].sol_transfer || 0) + (p.dailyMap[d].spl_transfer || 0));
+    const programCounts = days.map(d => p.dailyMap[d].program_call || 0);
+
+    if (timelineChart) timelineChart.destroy();
+
+    const datasets = {
+        all: [{
+            label: 'All Transactions',
+            data: allCounts,
+            borderColor: '#9945FF',
+            backgroundColor: 'rgba(153, 69, 255, 0.1)',
+            fill: true, tension: 0.4, pointRadius: 3,
+            pointBackgroundColor: '#9945FF', borderWidth: 2,
+        }],
+        transfers: [{
+            label: 'Transfers (SOL + SPL)',
+            data: transferCounts,
+            borderColor: '#14F195',
+            backgroundColor: 'rgba(20, 241, 149, 0.1)',
+            fill: true, tension: 0.4, pointRadius: 3,
+            pointBackgroundColor: '#14F195', borderWidth: 2,
+        }],
+        programs: [{
+            label: 'Program Calls',
+            data: programCounts,
+            borderColor: '#00C2FF',
+            backgroundColor: 'rgba(0, 194, 255, 0.1)',
+            fill: true, tension: 0.4, pointRadius: 3,
+            pointBackgroundColor: '#00C2FF', borderWidth: 2,
+        }],
+    };
+
+    let activeFilter = 'all';
+
+    function buildChart(filter) {
+        if (timelineChart) timelineChart.destroy();
+        timelineChart = new Chart(ctx, {
+            type: 'line',
+            data: { labels: days, datasets: datasets[filter] },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 400 },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        backgroundColor: '#1a1a2e',
+                        titleColor: '#e0e0e0',
+                        bodyColor: datasets[filter][0].borderColor,
+                        borderColor: 'rgba(153,69,255,0.3)',
+                        borderWidth: 1,
+                    }
+                },
+                scales: {
+                    x: { ticks: { color: '#555', maxRotation: 45, font: { size: 10 } }, grid: { color: 'rgba(255,255,255,0.04)' } },
+                    y: { beginAtZero: true, ticks: { color: '#555', font: { size: 10 }, stepSize: 1 }, grid: { color: 'rgba(255,255,255,0.04)' } },
+                }
+            }
+        });
+    }
+
+    buildChart('all');
+
+    document.querySelectorAll('.chip').forEach(chip => {
+        chip.onclick = () => {
+            document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+            chip.classList.add('active');
+            const filter = chip.dataset.filter;
+            if (datasets[filter]) buildChart(filter);
+        };
+    });
+}
+
+function renderProtocols(p) {
+    const container = document.getElementById('protocolList');
+    // Filter out Compute Budget for cleaner view
+    const filtered = p.protocolsUsed.filter(x => x.name !== 'Compute Budget');
+    const top = filtered.slice(0, 12);
+    const maxCount = top.length > 0 ? top[0].count : 1;
+
+    container.innerHTML = top.map(({ name, count }) => {
+        const pct = (count / maxCount * 100).toFixed(0);
+        const isKnown = !name.includes('...');
+        const nameClass = isKnown ? '' : ' style="opacity:0.6"';
+        return `
+            <div class="protocol-row">
+                <div class="protocol-name" title="${name}"${nameClass}>${name}</div>
+                <div class="protocol-bar-bg"><div class="protocol-bar" style="width:${pct}%"></div></div>
+                <div class="protocol-count">${count}</div>
+            </div>`;
+    }).join('');
+
+    if (top.length === 0) {
+        container.innerHTML = '<div style="color:var(--text-dim);font-size:0.85rem;text-align:center;padding:20px">No program interactions found.</div>';
+    }
+}
+
+function getAgentState(p) {
+    if (p.avgTxPerDay > 50)   return { label: 'High Frequency', cls: 'state-highfreq', icon: '&#x26A1;' };
+    if (p.avgTxPerDay < 0.5)  return { label: 'Dormant', cls: 'state-dormant', icon: '&#x1F4A4;' };
+    if (p.isCronPattern)      return { label: 'Cron Agent', cls: 'state-cron', icon: '&#x23F0;' };
+    return { label: 'Reactive Agent', cls: 'state-reactive', icon: '&#x26A1;' };
+}
+
+function renderBehavior(p) {
+    const grid = document.getElementById('behaviorGrid');
+
+    // ── Agent State Badge ──
+    const state = getAgentState(p);
+    document.getElementById('agentStateContainer').innerHTML = `
+        <span class="agent-state ${state.cls}">
+            <span class="state-dot"></span>
+            ${state.icon} ${state.label}
+        </span>`;
+
+    const freqStr = p.avgGapSec > 86400
+        ? `~${(p.avgGapSec / 86400).toFixed(1)}d gap`
+        : p.avgGapSec > 3600
+        ? `~${(p.avgGapSec / 3600).toFixed(1)}h gap`
+        : p.avgGapSec > 60
+        ? `~${(p.avgGapSec / 60).toFixed(0)}m gap`
+        : `~${p.avgGapSec.toFixed(0)}s gap`;
+
+    const avgPerDay = p.avgTxPerDay >= 1
+        ? `${p.avgTxPerDay.toFixed(1)} tx/day`
+        : `${(p.avgTxPerDay * 7).toFixed(1)} tx/week`;
+
+    const peakStr = `${String(p.peakHour).padStart(2, '0')}:00–${String((p.peakHour + 2) % 24).padStart(2, '0')}:00 UTC`;
+
+    const tb = p.txTypeBreakdown;
+    const typesStr = [
+        tb.sol_transfer > 0 ? `${tb.sol_transfer} SOL xfer` : '',
+        tb.spl_transfer > 0 ? `${tb.spl_transfer} SPL xfer` : '',
+        tb.program_call > 0 ? `${tb.program_call} calls` : '',
+    ].filter(Boolean).join(', ') || 'No activity';
+
+    grid.innerHTML = `
+        <div class="behavior-card">
+            <div class="label">Activity Pattern</div>
+            <div class="value ${p.isCronPattern ? 'color-green' : 'color-blue'}">${p.isCronPattern ? 'CRON-BASED' : 'REACTIVE'}</div>
+            <div class="sub">CV: ${p.gapCV === Infinity ? 'N/A' : p.gapCV.toFixed(2)} · ${p.isCronPattern ? 'Consistent scheduling detected' : 'Irregular / event-driven'}</div>
+        </div>
+        <div class="behavior-card">
+            <div class="label">Frequency</div>
+            <div class="value color-purple">${avgPerDay}</div>
+            <div class="sub">${freqStr} avg · ${p.totalTxCount} total · ${p.totalVolumeSol.toFixed(4)} SOL moved</div>
+        </div>
+        <div class="behavior-card">
+            <div class="label">Peak Hours</div>
+            <div class="value color-blue">${peakStr}</div>
+            <div class="sub">Based on ${p.totalTxCount} txns · Fees: ${p.totalFeesSol.toFixed(6)} SOL</div>
+        </div>
+        <div class="behavior-card">
+            <div class="label">Transaction Types</div>
+            <div class="value color-green">${typesStr}</div>
+            <div class="sub">${p.failCount} failed (${(p.failCount / Math.max(1, p.totalTxCount) * 100).toFixed(1)}% error rate)</div>
+        </div>`;
+
+    // ── Hourly Heatmap ──
+    renderHeatmap(p);
+
+    // ── Share Button ──
+    renderShareButton(p);
+}
+
+function renderHeatmap(p) {
+    const grid = document.getElementById('heatmapGrid');
+    const labels = document.getElementById('heatmapLabels');
+    const dist = p.hourlyDistribution;
+    const maxVal = Math.max(...dist, 1);
+
+    let cellsHtml = '';
+    let labelsHtml = '';
+
+    for (let h = 0; h < 24; h++) {
+        const count = dist[h];
+        const intensity = count / maxVal; // 0..1
+        const color = heatmapColor(intensity);
+        const isPeak = h === p.peakHour;
+        const border = isPeak ? 'border:1px solid var(--green);' : '';
+        cellsHtml += `
+            <div class="heatmap-cell" style="background:${color};${border}">
+                <div class="hm-tooltip">${String(h).padStart(2,'0')}:00 UTC — ${count} tx${isPeak ? ' (peak)' : ''}</div>
+            </div>`;
+        labelsHtml += `<span>${String(h).padStart(2,'0')}</span>`;
+    }
+
+    grid.innerHTML = cellsHtml;
+    labels.innerHTML = labelsHtml;
+}
+
+function heatmapColor(t) {
+    // 0 = dark base, 0.5 = purple, 1.0 = bright green
+    if (t <= 0) return 'rgba(255,255,255,0.03)';
+    if (t <= 0.5) {
+        // dark → purple
+        const r = Math.round(25 + (153 - 25) * (t / 0.5));
+        const g = Math.round(10 + (69 - 10) * (t / 0.5));
+        const b = Math.round(30 + (255 - 30) * (t / 0.5));
+        return `rgb(${r},${g},${b})`;
+    }
+    // purple → bright green
+    const s = (t - 0.5) / 0.5;
+    const r = Math.round(153 + (20 - 153) * s);
+    const g = Math.round(69 + (241 - 69) * s);
+    const b = Math.round(255 + (149 - 255) * s);
+    return `rgb(${r},${g},${b})`;
+}
+
+function renderShareButton(p) {
+    const container = document.getElementById('shareRow');
+    const addrShort = truncateAddr(p.address);
+    const state = getAgentState(p);
+    const protocolCount = p.protocolsUsed.filter(x => x.name !== 'Compute Budget').length;
+
+    const tweetText = encodeURIComponent(
+        `I analyzed agent ${addrShort} on @solana \u2014 ${p.totalTxCount} txs, ` +
+        `${protocolCount} protocols, ${state.label} pattern detected.\n` +
+        `Forensic report: alex-lamport.github.io/solana-agent-forensics\n` +
+        `via @alex_lamports #SolanaAI #DeFi`
+    );
+
+    const tweetUrl = `https://twitter.com/intent/tweet?text=${tweetText}`;
+
+    container.innerHTML = `
+        <a class="btn-share" href="${tweetUrl}" target="_blank" rel="noopener">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
+            Share Analysis
+        </a>`;
+}
+
+function renderReputation(p) {
+    const r = p.reputation;
+    const circumference = 2 * Math.PI * 78;
+    const offset = circumference - (circumference * r.overall / 100);
+    const arc = document.getElementById('scoreArc');
+    arc.style.strokeDasharray = circumference;
+    arc.style.strokeDashoffset = circumference;
+    setTimeout(() => { arc.style.transition = 'stroke-dashoffset 1s ease'; arc.style.strokeDashoffset = offset; }, 50);
+
+    document.getElementById('scoreNumber').textContent = r.overall;
+
+    const factors = [
+        { name: 'Reliability', value: r.reliability, color: 'var(--green)', detail: `${p.successCount}/${p.totalTxCount} successful` },
+        { name: 'Consistency', value: r.consistency, color: 'var(--blue)', detail: p.isCronPattern ? 'Regular schedule' : 'Variable timing' },
+        { name: 'Transparency', value: r.transparency, color: 'var(--purple)', detail: `${p.protocolsUsed.length} protocols used` },
+        { name: 'Community Trust', value: r.communityTrust, color: '#f0c040', detail: `${p.totalTxCount} total transactions` },
+    ];
+
+    document.getElementById('factorList').innerHTML = factors.map(f => `
+        <div class="factor-row">
+            <div class="factor-head">
+                <span>${f.name} <span style="color:var(--text-dim);font-size:0.7rem;margin-left:6px">${f.detail}</span></span>
+                <span style="color:${f.color}">${f.value}%</span>
+            </div>
+            <div class="factor-bar-bg">
+                <div class="factor-bar" style="width:${f.value}%;background:${f.color}"></div>
+            </div>
+        </div>`).join('');
+}
+
+/* ── Enter key support ── */
+document.getElementById('addressInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') analyze();
+});
+</script>
+
+</body>
+</html>
