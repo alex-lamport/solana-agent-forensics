@@ -1250,35 +1250,41 @@ function computeReputation(profile) {
    ERC-8004 Registry GraphQL Lookup
    ═══════════════════════════════════════════ */
 
-const REGISTRY_GQL = 'https://8004.qnt.sh/v2/graphql';
+/* Indexer endpoints (mainnet) — con fallback */
+const REGISTRY_GQL_ENDPOINTS = [
+    'https://8004-indexer-main.qnt.sh/v2/graphql',
+    'https://8004-indexer-main2.qnt.sh/v2/graphql',
+];
 
 const REGISTRY_AGENT_FIELDS = `
     id
-    name
-    description
     owner
+    creator
+    agentWallet
     createdAt
-    capabilities
-    collection { name }
-    reputation { averageScore totalFeedbacks }
+    totalFeedback
     registrationFile {
-        name description active
+        name description active image
         mcpEndpoint a2aEndpoint
         oasfSkills oasfDomains
+    }
+    stats {
+        totalFeedback
+        averageFeedbackValue
     }
 `;
 
 async function fetchRegistryAgent(address) {
     // 1) Cerca per owner
     const byOwner = await registryQuery(
-        `query($addr: String!) { agents(where: { owner: $addr }) { ${REGISTRY_AGENT_FIELDS} } }`,
+        `query($addr: String!) { agents(where: { owner: $addr }, first: 1) { ${REGISTRY_AGENT_FIELDS} } }`,
         { addr: address }
     );
     if (byOwner) return { ...byOwner, _matchType: 'owner' };
 
     // 2) Se non trovato, cerca per agentWallet
     const byWallet = await registryQuery(
-        `query($addr: String!) { agents(where: { agentWallet: $addr }) { ${REGISTRY_AGENT_FIELDS} } }`,
+        `query($addr: String!) { agents(where: { agentWallet: $addr }, first: 1) { ${REGISTRY_AGENT_FIELDS} } }`,
         { addr: address }
     );
     if (byWallet) return { ...byWallet, _matchType: 'agentWallet' };
@@ -1287,22 +1293,24 @@ async function fetchRegistryAgent(address) {
 }
 
 async function registryQuery(query, variables) {
-    try {
-        const res = await fetch(REGISTRY_GQL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query, variables }),
-        });
-        if (!res.ok) return null;
-        const json = await res.json();
-        if (json.errors || !json.data) return null;
-        const agents = json.data.agents;
-        if (!agents || agents.length === 0) return null;
-        return agents[0];
-    } catch (e) {
-        console.warn('Registry lookup failed:', e.message);
-        return null;
+    for (const url of REGISTRY_GQL_ENDPOINTS) {
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query, variables }),
+            });
+            if (!res.ok) continue;
+            const json = await res.json();
+            if (json.errors || !json.data) continue;
+            const agents = json.data.agents;
+            if (!agents || agents.length === 0) return null;
+            return agents[0];
+        } catch (e) {
+            console.warn('Registry lookup failed on', url, e.message);
+        }
     }
+    return null;
 }
 
 /** Map declared capabilities to known program labels for comparison */
@@ -1325,19 +1333,21 @@ const CAPABILITY_TO_PROGRAMS = {
 
 function buildComparison(registryAgent, profile) {
     const declaredCaps = [];
-    const rawCaps = registryAgent.capabilities || [];
+    const rf = registryAgent.registrationFile || {};
 
-    // Parse capabilities (may be strings or objects)
+    // Parse capabilities from oasfSkills, oasfDomains, and capabilities
+    const rawCaps = [
+        ...(rf.oasfSkills || []),
+        ...(rf.oasfDomains || []),
+        ...(registryAgent.capabilities || []),
+    ];
     for (const cap of rawCaps) {
-        if (typeof cap === 'string') {
-            declaredCaps.push(cap.toLowerCase().trim());
-        } else if (cap && cap.name) {
-            declaredCaps.push(cap.name.toLowerCase().trim());
-        }
+        const val = (typeof cap === 'string' ? cap : (cap?.name || '')).toLowerCase().trim();
+        if (val && !declaredCaps.includes(val)) declaredCaps.push(val);
     }
 
     // Also try to extract from description
-    const desc = (registryAgent.description || '').toLowerCase();
+    const desc = (rf.description || registryAgent.description || '').toLowerCase();
     for (const keyword of Object.keys(CAPABILITY_TO_PROGRAMS)) {
         if (desc.includes(keyword) && !declaredCaps.includes(keyword)) {
             declaredCaps.push(keyword);
@@ -1467,7 +1477,8 @@ function renderIdentity(p) {
     const reg = p.registryAgent;
 
     // Use registry name if available, otherwise truncated address
-    document.getElementById('agentName').textContent = reg ? reg.name : truncateAddr(p.address);
+    const regName = reg?.registrationFile?.name;
+    document.getElementById('agentName').textContent = regName || truncateAddr(p.address);
     document.getElementById('agentVersion').textContent = p.isCronPattern ? 'Automated' : 'Interactive';
 
     const statusEl = document.getElementById('agentStatus');
@@ -1507,15 +1518,25 @@ function renderRegistryInfo(p) {
         return;
     }
 
-    const regDate = reg.createdAt ? new Date(reg.createdAt).toISOString().slice(0, 10) : '—';
-    const collection = reg.collection?.name || '—';
-    const avgScore = reg.reputation?.averageScore != null ? (reg.reputation.averageScore * 100).toFixed(0) : '—';
-    const feedbacks = reg.reputation?.totalFeedbacks ?? 0;
-    const desc = reg.description || '';
     const rf = reg.registrationFile || {};
+    const stats = reg.stats || {};
     const isWalletMatch = reg._matchType === 'agentWallet';
 
-    // Badge: owner match vs agent wallet match
+    // Nome agente dal registrationFile
+    const agentName = rf.name || '(unnamed)';
+
+    // Data registrazione (createdAt e' un timestamp unix in secondi come BigInt string)
+    const createdTs = parseInt(reg.createdAt);
+    const regDate = createdTs ? new Date(createdTs * 1000).toISOString().slice(0, 10) : '—';
+
+    // Reputation dal campo stats
+    const feedbackCount = parseInt(stats.totalFeedback) || parseInt(reg.totalFeedback) || 0;
+    const avgVal = stats.averageFeedbackValue != null ? parseFloat(stats.averageFeedbackValue) : null;
+    const avgStr = avgVal != null ? avgVal.toFixed(1) : '—';
+
+    const desc = rf.description || '';
+
+    // Badge
     const matchBadge = isWalletMatch
         ? '<span class="badge badge-wallet-match">Agent Wallet Match</span>'
         : '<span class="badge badge-registry">ERC-8004 Registered</span>';
@@ -1531,7 +1552,7 @@ function renderRegistryInfo(p) {
     const skillStr = Array.isArray(skills) && skills.length > 0 ? skills.map(s => escapeHtml(String(s))).join(', ') : '';
     const domainStr = Array.isArray(domains) && domains.length > 0 ? domains.map(d => escapeHtml(String(d))).join(', ') : '';
 
-    // Owner info for wallet match
+    // Owner info per wallet match
     const ownerInfo = isWalletMatch && reg.owner
         ? `<span>Owner: <code class="mono">${escapeHtml(reg.owner.slice(0, 6) + '...' + reg.owner.slice(-4))}</code></span>`
         : '';
@@ -1539,11 +1560,11 @@ function renderRegistryInfo(p) {
     row.style.display = 'flex';
     row.innerHTML = `
         <span>${matchBadge}</span>
+        <span>Name: <strong>${escapeHtml(agentName)}</strong></span>
         ${ownerInfo}
-        <span>Collection: <strong>${escapeHtml(collection)}</strong></span>
         <span>Registered: <strong>${regDate}</strong></span>
-        <span>Registry Score: <strong style="color:var(--purple)">${avgScore}%</strong> (${feedbacks} feedbacks)</span>
-        ${rfParts.length > 0 ? `<span style="flex-basis:100%;margin-top:4px">${rfParts.join(' · ')}</span>` : ''}
+        <span>Feedback: <strong style="color:var(--purple)">${avgStr}</strong> avg (${feedbackCount} total)</span>
+        ${rfParts.length > 0 ? `<span style="flex-basis:100%;margin-top:4px">${rfParts.join(' &middot; ')}</span>` : ''}
         ${skillStr ? `<span style="flex-basis:100%;margin-top:2px;font-size:0.78rem;color:var(--text-dim)">Skills: ${skillStr}</span>` : ''}
         ${domainStr ? `<span style="flex-basis:100%;margin-top:2px;font-size:0.78rem;color:var(--text-dim)">Domains: ${domainStr}</span>` : ''}
         ${desc ? `<span style="flex-basis:100%;margin-top:4px;color:var(--text)">${escapeHtml(desc)}</span>` : ''}
