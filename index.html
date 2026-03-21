@@ -2051,19 +2051,19 @@ function renderTimeline(p) {
     const useBar = days.length <= 3;
     const ptRadius = days.length > 30 ? 1 : 4;
 
-    // Tutti e tre i dataset sempre visibili, con toggle on/off
+    // Tutti e tre i dataset sovrapposti (non affiancati)
     const chartData = {
         labels: days,
-        datasets: [
-            useBar
-                ? { label: 'All Transactions', data: allCounts, backgroundColor: 'rgba(153,69,255,0.6)', borderColor: '#9945FF', borderWidth: 1, borderRadius: 4, order: 3 }
-                : { label: 'All Transactions', data: allCounts, borderColor: '#9945FF', backgroundColor: 'rgba(153,69,255,0.1)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#9945FF', borderWidth: 2, order: 3 },
-            useBar
-                ? { label: 'Transfers', data: transferCounts, backgroundColor: 'rgba(20,241,149,0.7)', borderColor: '#14F195', borderWidth: 1, borderRadius: 4, order: 2 }
-                : { label: 'Transfers', data: transferCounts, borderColor: '#14F195', backgroundColor: 'rgba(20,241,149,0.08)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#14F195', borderWidth: 2, order: 2 },
-            useBar
-                ? { label: 'Program Calls', data: programCounts, backgroundColor: 'rgba(0,194,255,0.7)', borderColor: '#00C2FF', borderWidth: 1, borderRadius: 4, order: 1 }
-                : { label: 'Program Calls', data: programCounts, borderColor: '#00C2FF', backgroundColor: 'rgba(0,194,255,0.08)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#00C2FF', borderWidth: 2, order: 1 },
+        datasets: useBar ? [
+            // Bar: sovrapposti — All dietro (piu' largo), dettagli davanti
+            { label: 'All Transactions', data: allCounts, backgroundColor: 'rgba(153,69,255,0.5)', borderColor: '#9945FF', borderWidth: 1, borderRadius: 4, barPercentage: 0.7, categoryPercentage: 0.8, order: 3 },
+            { label: 'Program Calls', data: programCounts, backgroundColor: 'rgba(0,194,255,0.8)', borderColor: '#00C2FF', borderWidth: 1, borderRadius: 4, barPercentage: 0.45, categoryPercentage: 0.8, order: 1 },
+            { label: 'Transfers', data: transferCounts, backgroundColor: 'rgba(20,241,149,0.8)', borderColor: '#14F195', borderWidth: 1, borderRadius: 4, barPercentage: 0.25, categoryPercentage: 0.8, order: 0 },
+        ] : [
+            // Line: sovrapposti con fill
+            { label: 'All Transactions', data: allCounts, borderColor: '#9945FF', backgroundColor: 'rgba(153,69,255,0.1)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#9945FF', borderWidth: 2, order: 3 },
+            { label: 'Program Calls', data: programCounts, borderColor: '#00C2FF', backgroundColor: 'rgba(0,194,255,0.08)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#00C2FF', borderWidth: 2, order: 1 },
+            { label: 'Transfers', data: transferCounts, borderColor: '#14F195', backgroundColor: 'rgba(20,241,149,0.08)', fill: true, tension: 0.4, pointRadius: ptRadius, pointBackgroundColor: '#14F195', borderWidth: 2, order: 0 },
         ]
     };
 
@@ -2087,17 +2087,18 @@ function renderTimeline(p) {
                     }
                 },
                 tooltip: {
+                    mode: 'index',
                     backgroundColor: '#1a1a2e',
                     titleColor: '#e0e0e0',
                     borderColor: 'rgba(153,69,255,0.3)',
                     borderWidth: 1,
-                    callbacks: {
-                        label: (ctx) => ` ${ctx.dataset.label}: ${ctx.parsed.y}`
-                    }
                 }
             },
             scales: {
-                x: { ticks: { color: '#555', maxRotation: 45, font: { size: 10 } }, grid: { color: 'rgba(255,255,255,0.04)' } },
+                x: {
+                    ticks: { color: '#555', maxRotation: 0, font: { size: 10 } },
+                    grid: { color: 'rgba(255,255,255,0.04)', offset: false },
+                },
                 y: { beginAtZero: true, ticks: { color: '#555', font: { size: 10 } }, grid: { color: 'rgba(255,255,255,0.04)' } },
             }
         }
