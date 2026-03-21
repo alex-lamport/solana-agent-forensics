@@ -544,7 +544,7 @@
             50% { opacity: 0.3; }
         }
 
-        /* ── Hourly Heatmap ── */
+        /* ── Hourly Heatmap (bar style) ── */
         .heatmap-section { margin-top: 20px; }
         .heatmap-title {
             font-size: 0.75rem;
@@ -557,16 +557,17 @@
             display: grid;
             grid-template-columns: repeat(24, 1fr);
             gap: 3px;
+            align-items: end;
+            height: 100px;
         }
         .heatmap-cell {
-            aspect-ratio: 1;
-            border-radius: 4px;
+            border-radius: 3px 3px 0 0;
             position: relative;
-            min-height: 28px;
-            transition: transform 0.15s;
+            min-height: 4px;
+            transition: transform 0.15s, opacity 0.15s;
             cursor: default;
         }
-        .heatmap-cell:hover { transform: scale(1.2); z-index: 2; }
+        .heatmap-cell:hover { opacity: 0.8; z-index: 2; }
         .heatmap-cell .hm-tooltip {
             display: none;
             position: absolute;
@@ -2030,9 +2031,11 @@ function renderTimeline(p) {
     const firstDay = days[0];
     const lastDay = days[days.length - 1];
     const totalInRange = p.totalTxCount;
-    const filteredLabel = p.isFiltered ? ' (filtered)' : '';
-    tfNote.innerHTML = `Showing <strong>${totalInRange}</strong> transactions from <strong>${firstDay}</strong> to <strong>${lastDay}</strong>${filteredLabel} — ${days.length} day(s) of activity` +
-        (p.totalSigsUnfiltered && p.totalSigsUnfiltered !== totalInRange ? ` (${p.totalSigsUnfiltered} total on-chain)` : '');
+    const filteredLabel = p.isFiltered ? ' <span style="color:#ffa500">(date filter active)</span>' : '';
+    const totalNote = p.totalSigsUnfiltered && p.totalSigsUnfiltered !== totalInRange
+        ? ` · <strong>${p.totalSigsUnfiltered}</strong> total fetched on-chain` : '';
+    tfNote.innerHTML = `<strong>${totalInRange}</strong> transactions · <strong>${firstDay}</strong> to <strong>${lastDay}</strong> · ${days.length} day(s)${filteredLabel}${totalNote}` +
+        (totalInRange === p.totalSigsUnfiltered ? ' · This is the full on-chain history for this address' : '');
 
     // Ricostruisci il canvas
     container.innerHTML = '<canvas id="timelineChart"></canvas>';
@@ -2216,11 +2219,13 @@ function renderHeatmap(p) {
     for (let h = 0; h < 24; h++) {
         const count = dist[h];
         const intensity = count / maxVal; // 0..1
+        // Altezza: minimo 4px, massimo 100% del container
+        const heightPct = count === 0 ? 4 : Math.max(8, intensity * 100);
         const color = heatmapColor(intensity);
         const isPeak = h === p.peakHour;
-        const border = isPeak ? 'border:1px solid var(--green);' : '';
+        const border = isPeak ? 'box-shadow:0 0 0 1px var(--green);' : '';
         cellsHtml += `
-            <div class="heatmap-cell" style="background:${color};${border}">
+            <div class="heatmap-cell" style="background:${color};height:${heightPct}%;${border}">
                 <div class="hm-tooltip">${String(h).padStart(2,'0')}:00 UTC — ${count} tx${isPeak ? ' (peak)' : ''}</div>
             </div>`;
         labelsHtml += `<span>${String(h).padStart(2,'0')}</span>`;
