@@ -1979,8 +1979,16 @@ function renderIdentity(p) {
     // Creator: dal registry se disponibile, altrimenti Solana account owner
     const creatorAddr = reg?.creator || reg?.owner || p.ownerProgram;
     document.getElementById('agentCreator').textContent = creatorAddr;
-    document.getElementById('agentDate').textContent = p.firstSeen
-        ? p.firstSeen.toISOString().slice(0, 10) : '—';
+    // Data: usa la registrazione ERC-8004 se disponibile, altrimenti prima tx on-chain
+    let displayDate = '—';
+    if (reg?.createdAt) {
+        const ts = parseInt(reg.createdAt);
+        if (ts) displayDate = new Date(ts * 1000).toISOString().slice(0, 10);
+    }
+    if (displayDate === '—' && p.firstSeen) {
+        displayDate = p.firstSeen.toISOString().slice(0, 10);
+    }
+    document.getElementById('agentDate').textContent = displayDate;
 
     const balanceSOL = (p.lamports / 1e9).toFixed(4);
     const descParts = [
