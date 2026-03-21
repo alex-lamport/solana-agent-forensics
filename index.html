@@ -830,11 +830,10 @@
    Solana Agent Forensics — Data Engine v2
    ═══════════════════════════════════════════ */
 
-/* RPC endpoints — fallback chain per aggirare problemi CORS */
+/* RPC endpoints — ordinati per affidabilita' CORS dal browser */
 const RPC_ENDPOINTS = [
-    'https://solana-mainnet.g.alchemy.com/v2/demo',
-    'https://rpc.ankr.com/solana',
     'https://solana.publicnode.com',
+    'https://solana-rpc.publicnode.com',
     'https://api.mainnet-beta.solana.com',
 ];
 let activeRpcUrl = null;  // risolto al primo tentativo
@@ -893,44 +892,58 @@ function setLoadingStatus(msg) {
 }
 
 /* ── RPC endpoint resolution ── */
-function getRpcUrl() {
-    const heliusKey = document.getElementById('heliusKey').value.trim();
-    if (heliusKey) return `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
-    return activeRpcUrl || RPC_ENDPOINTS[0];
+function getHeliusUrl() {
+    const key = document.getElementById('heliusKey').value.trim();
+    return key ? `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(key)}` : null;
 }
 
-/** Trova il primo RPC che risponde (chiamato una sola volta) */
+function getRpcUrl() {
+    return getHeliusUrl() || activeRpcUrl || RPC_ENDPOINTS[0];
+}
+
+/** Testa ogni endpoint e usa il primo che risponde con 200 */
 async function resolveRpc() {
+    const helius = getHeliusUrl();
+    if (helius) { activeRpcUrl = helius; return helius; }
     if (activeRpcUrl) return activeRpcUrl;
-    const heliusKey = document.getElementById('heliusKey').value.trim();
-    if (heliusKey) {
-        activeRpcUrl = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
-        return activeRpcUrl;
-    }
 
     for (const url of RPC_ENDPOINTS) {
         try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4000);
             const res = await fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'getHealth', params: [] }),
+                signal: controller.signal,
             });
+            clearTimeout(timer);
             if (res.ok) {
-                activeRpcUrl = url;
-                console.log('RPC attivo:', url);
-                return url;
+                const json = await res.json();
+                if (json.result) {
+                    activeRpcUrl = url;
+                    console.log('RPC connesso:', url);
+                    return url;
+                }
             }
-        } catch (_) { /* prossimo endpoint */ }
+        } catch (_) { /* prossimo */ }
     }
-    throw new Error('Nessun RPC Solana raggiungibile. Prova a inserire una Helius API key.');
+    throw new Error('Nessun RPC Solana raggiungibile. Inserisci una Helius API key nelle opzioni avanzate.');
 }
 
-/* ── Solana JSON-RPC call con retry e fallback ── */
+/* ── JSON-RPC call: prova l'endpoint attivo, se fallisce scala al prossimo ── */
 let rpcIdCounter = 0;
 async function rpc(method, params = []) {
-    const url = getRpcUrl();
-    const id = ++rpcIdCounter;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const endpoints = getHeliusUrl() ? [getHeliusUrl()] : [...RPC_ENDPOINTS];
+    // Metti l'endpoint attivo in cima
+    if (activeRpcUrl && !getHeliusUrl()) {
+        const idx = endpoints.indexOf(activeRpcUrl);
+        if (idx > 0) { endpoints.splice(idx, 1); endpoints.unshift(activeRpcUrl); }
+    }
+
+    let lastErr;
+    for (const url of endpoints) {
+        const id = ++rpcIdCounter;
         try {
             const res = await fetch(url, {
                 method: 'POST',
@@ -938,27 +951,25 @@ async function rpc(method, params = []) {
                 body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
             });
             if (res.status === 429) {
-                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                await new Promise(r => setTimeout(r, 1500));
                 continue;
             }
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (res.status === 403 || res.status === 401) {
+                console.warn('RPC bloccato:', url, res.status);
+                continue; // prova il prossimo
+            }
+            if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
             const json = await res.json();
-            if (json.error) throw new Error(json.error.message);
+            if (json.error) { lastErr = new Error(json.error.message); continue; }
+            // Questo endpoint funziona, salvalo
+            if (!getHeliusUrl()) activeRpcUrl = url;
             return json.result;
         } catch (err) {
-            // Se l'endpoint attivo fallisce, prova il prossimo
-            if (attempt === 0 && !getRpcUrl().includes('helius')) {
-                const idx = RPC_ENDPOINTS.indexOf(activeRpcUrl);
-                if (idx >= 0 && idx < RPC_ENDPOINTS.length - 1) {
-                    activeRpcUrl = RPC_ENDPOINTS[idx + 1];
-                    console.warn('Fallback RPC:', activeRpcUrl);
-                    continue;
-                }
-            }
-            if (attempt === 2) throw err;
-            await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+            lastErr = err;
+            console.warn('RPC errore:', url, err.message);
         }
     }
+    throw lastErr || new Error('Tutti gli RPC hanno fallito');
 }
 
 /* ═══════════════════════════════════════════
